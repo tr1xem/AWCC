@@ -1,6 +1,7 @@
 #pragma once
 #include "AcpiUtils.h"
 #include "database.h"
+#include <mutex>
 #include <string>
 #include <unordered_map>
 
@@ -8,6 +9,8 @@ class Thermals {
   private:
     static ThermalModeSet m_mapToBitset(ThermalModes mode);
     const char *m_thermalModeToName(ThermalModes mode);
+    ThermalModes m_queryThermalModeLocked();
+    void m_setThermalModeLocked(ThermalModes mode);
 
     std::unordered_map<ThermalModes, std::uint16_t> m_modeToSetCode;
     std::unordered_map<std::uint16_t, ThermalModes> m_getCodeToMode;
@@ -16,8 +19,9 @@ class Thermals {
     void initializeThermalModes();
     void patchModes(const std::string &deviceName);
 
+    mutable std::mutex m_mutex;
     AcpiUtils &m_acpiUtils; // reference to external AcpiUtils
-    ThermalModes m_currentMode;
+    ThermalModes m_currentMode{ThermalModes::Manual};
     ThermalModes m_defaultMode{ThermalModes::Balanced};
 
   public:

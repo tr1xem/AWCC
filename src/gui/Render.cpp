@@ -6,9 +6,18 @@
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 #include "resource.h"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
 #include <format>
 #include <loguru.hpp>
+#include <mutex>
+#include <optional>
 #include <string>
+#include <thread>
 #define GL_SILENCE_DEPRECATION
 #include <GLFW/glfw3.h>
 
@@ -26,6 +35,56 @@ static void keepWindowSizeFixed(GLFWwindow *window, int bufferWidth,
         glfwSetWindowSize(window, w * w / bufferWidth, h * h / bufferHeight);
     }
 }
+namespace {
+
+struct PolledSnapshot {
+    std::uint64_t generation{0};
+    ThermalModes mode{ThermalModes::Manual};
+    int cpuBoost{-1};
+    int gpuBoost{-1};
+    int brightness{-1};
+    bool turbo{false};
+};
+
+struct PollerContext {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool stopRequested{false};
+    bool refreshRequested{false};
+    std::atomic<bool> iconified{false};
+    std::optional<PolledSnapshot> latestSnapshot;
+
+    void requestRefresh() {
+        {
+            std::scoped_lock lock(mutex);
+            refreshRequested = true;
+        }
+        cv.notify_one();
+    }
+};
+
+int modeToButtonIndex(ThermalModes mode, bool hasBatterySaver) {
+    const std::array<ThermalModes, 5> buttonModes{
+        hasBatterySaver ? ThermalModes::BatterySaver : ThermalModes::Cool,
+        ThermalModes::Quiet,
+        ThermalModes::Balanced,
+        ThermalModes::Performance,
+        ThermalModes::Gmode,
+    };
+    for (int i = 0; i < static_cast<int>(buttonModes.size()); ++i) {
+        if (buttonModes[i] == mode) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int clampBoostOrZero(int value) {
+    return value >= 0 ? std::clamp(value, 0, 100) : 0;
+}
+
+} // namespace
+
 bool RenderUi::Init(Thermals &thermals, AcpiUtils &acpiUtils,
                     EffectController &effects) {
     glfwSetErrorCallback(glfw_error_callback);
@@ -65,46 +124,108 @@ bool RenderUi::Init(Thermals &thermals, AcpiUtils &acpiUtils,
     ImGui_ImplOpenGL3_Init(glsl_version);
 
     // Our state
+    const bool hasBatterySaver =
+        acpiUtils.hasThermalMode(ThermalModeSet::BatterySaver);
 
-    ThermalModes buttonModes[] = {
-        acpiUtils.hasThermalMode(ThermalModeSet::BatterySaver)
-            ? ThermalModes::BatterySaver
-            : ThermalModes::Cool,
-        ThermalModes::Quiet,
-        ThermalModes::Balanced,
-        ThermalModes::Performance,
-        ThermalModes::Gmode,
-    };
+    Gui::State state;
+    state.selectedMode =
+        modeToButtonIndex(thermals.getCurrentMode(), hasBatterySaver);
+    state.cpuBoost.init(clampBoostOrZero(thermals.getCpuBoost()));
+    state.gpuBoost.init(clampBoostOrZero(thermals.getGpuBoost()));
+    state.brightness.init(std::clamp(effects.getBrightness(), 0, 100));
+    state.turbo = acpiUtils.getTurboBoost();
 
-    static int selected{0};
-    {
-        ThermalModes current = thermals.getCurrentMode();
-        for (int i = 0; i < 5; ++i) {
-            if (buttonModes[i] == current) {
-                selected = i;
-                break;
+    PollerContext poller;
+    state.onModeChanged = [&poller]() { poller.requestRefresh(); };
+
+    constexpr auto kPollInterval = std::chrono::milliseconds(1000);
+    std::thread pollThread([&]() {
+        while (true) {
+            {
+                std::unique_lock lock(poller.mutex);
+                poller.cv.wait_for(lock, kPollInterval, [&poller]() {
+                    return poller.stopRequested || poller.refreshRequested;
+                });
+                if (poller.stopRequested) {
+                    break;
+                }
+                poller.refreshRequested = false;
+            }
+
+            if (poller.iconified.load(std::memory_order_relaxed)) {
+                continue;
+            }
+
+            const std::uint64_t pollGen =
+                state.editGeneration.load(std::memory_order_acquire);
+            PolledSnapshot snapshot{
+                .generation = pollGen,
+                .mode = thermals.getCurrentMode(),
+                .cpuBoost = thermals.getCpuBoost(),
+                .gpuBoost = thermals.getGpuBoost(),
+                .brightness = effects.getBrightness(),
+                .turbo = acpiUtils.getTurboBoost(),
+            };
+
+            std::scoped_lock lock(poller.mutex);
+            if (!poller.stopRequested) {
+                poller.latestSnapshot = snapshot;
             }
         }
-    }
+    });
 
-    static int gpuBoost{thermals.getGpuBoost()};
-    static int cpuBoost{thermals.getCpuBoost()};
-    static int brightness{effects.getBrightness()};
+    bool wasIconified = false;
+    bool wasFocused = glfwGetWindowAttrib(window, GLFW_FOCUSED) != 0;
 
-    static bool turbo{acpiUtils.getTurboBoost()};
-
-    static int h, w;
-    // glfwGetFramebufferSize(window, &w, &h);
-    // keepWindowSizeFixed(window, w, h);
     // Main loop
     while (glfwWindowShouldClose(window) == 0) {
         glfwPollEvents();
-        if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) != 0) {
+        const bool isIconified =
+            glfwGetWindowAttrib(window, GLFW_ICONIFIED) != 0;
+        poller.iconified.store(isIconified, std::memory_order_relaxed);
+        if (isIconified) {
+            wasIconified = true;
             ImGui_ImplGlfw_Sleep(10);
             continue;
         }
 
-        static int h, w;
+        const bool isFocused = glfwGetWindowAttrib(window, GLFW_FOCUSED) != 0;
+        if (wasIconified || (!wasFocused && isFocused)) {
+            poller.requestRefresh();
+        }
+        wasIconified = false;
+        wasFocused = isFocused;
+
+        std::optional<PolledSnapshot> snapshot;
+        {
+            std::scoped_lock lock(poller.mutex);
+            if (poller.latestSnapshot.has_value()) {
+                snapshot = poller.latestSnapshot;
+                poller.latestSnapshot.reset();
+            }
+        }
+        if (snapshot.has_value() &&
+            snapshot->generation ==
+                state.editGeneration.load(std::memory_order_acquire)) {
+            state.selectedMode =
+                modeToButtonIndex(snapshot->mode, hasBatterySaver);
+            if (snapshot->cpuBoost >= 0) {
+                state.cpuBoost.syncFromExternal(
+                    std::clamp(snapshot->cpuBoost, 0, 100));
+            }
+            if (snapshot->gpuBoost >= 0) {
+                state.gpuBoost.syncFromExternal(
+                    std::clamp(snapshot->gpuBoost, 0, 100));
+            }
+            if (snapshot->brightness >= 0) {
+                state.brightness.syncFromExternal(
+                    std::clamp(snapshot->brightness, 0, 100));
+            }
+            state.turbo = snapshot->turbo;
+        }
+
+        int h = 0;
+        int w = 0;
         glfwGetWindowSize(window, &w, &h);
         // Start the Dear ImGui frame
         ImGui_ImplOpenGL3_NewFrame();
@@ -113,8 +234,8 @@ bool RenderUi::Init(Thermals &thermals, AcpiUtils &acpiUtils,
         ImVec4 clear_color = ImVec4(0.00F, 0.00F, 0.00F, 0.00F);
 
         // LOG_S(INFO) << "Rendering" << h << w;
-        Gui::App(h, w, thermals, acpiUtils, selected, gpuBoost, cpuBoost,
-                 *smallFont, *fontbold, brightness, effects, turbo);
+        Gui::App(h, w, thermals, acpiUtils, state, *smallFont, *fontbold,
+                 effects);
 
         // Rendering
         ImGui::Render();
@@ -141,6 +262,15 @@ bool RenderUi::Init(Thermals &thermals, AcpiUtils &acpiUtils,
 
         glfwSwapBuffers(window);
     }
+    {
+        std::scoped_lock lock(poller.mutex);
+        poller.stopRequested = true;
+    }
+    poller.cv.notify_all();
+    if (pollThread.joinable()) {
+        pollThread.join();
+    }
+
     // Cleanup
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
