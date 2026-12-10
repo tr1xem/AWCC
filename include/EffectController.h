@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <loguru.hpp>
+#include <mutex>
 #include <vector>
 
 class EffectController {
@@ -32,6 +33,8 @@ class EffectController {
 
   private:
     LightFX &m_lightfx;
+    mutable std::mutex m_mutex;
+    int m_lastBrightness{50};
     std::string m_brightnessFile = "/etc/awcc/brightness";
     static constexpr uint8_t m_actionColor = 0x00;
     static constexpr uint8_t m_actionMorph = 0x02;

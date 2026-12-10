@@ -15,6 +15,7 @@ EffectController::~EffectController() {
 }
 
 void EffectController::Brightness(uint8_t value) {
+    std::scoped_lock lock(m_mutex);
     value = std::min<int>(value, 100);
     m_lightfx.deviceAcquire();
     m_lightfx.SendSetDim(100 - value, m_zoneAll);
@@ -24,19 +25,25 @@ void EffectController::Brightness(uint8_t value) {
         ofs << static_cast<int>(value);
         chmod(m_brightnessFile.c_str(), 0666); // set permission
     }
+    m_lastBrightness = static_cast<int>(value);
     LOG_S(INFO) << "Device Brightness set to: " << static_cast<int>(value)
                 << "%";
 }
 
 int EffectController::getBrightness() {
+    std::scoped_lock lock(m_mutex);
     std::ifstream ifs(m_brightnessFile);
-    int value = 0;
+    int value = m_lastBrightness;
     if (ifs.is_open()) {
-        ifs >> value;
-        value = std::min(value, 100);
+        int parsed = 0;
+        if (ifs >> parsed) {
+            value = std::clamp(parsed, 0, 100);
+            m_lastBrightness = value;
+        }
     } else {
         // File does not exist, create it with a default value of 50
         value = 50;
+        m_lastBrightness = value;
         std::ofstream ofs(m_brightnessFile, std::ios::trunc);
         if (ofs.is_open()) {
             ofs << value;

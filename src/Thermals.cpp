@@ -19,34 +19,39 @@ Thermals::Thermals(AcpiUtils &acpiUtils) : m_acpiUtils(acpiUtils) {
 }
 
 void Thermals::setThermalMode(ThermalModes mode) {
+    std::scoped_lock lock(m_mutex);
+    // Refresh from hardware first so G-Mode state stays accurate after
+    // external CLI or hotkey changes.
+    m_queryThermalModeLocked();
+    m_setThermalModeLocked(mode);
+}
+
+void Thermals::m_setThermalModeLocked(ThermalModes mode) {
     if (!supportsThemeralMode(mode)) {
         LOG_S(ERROR) << m_thermalModeToName(mode)
                      << " mode not supported by device, aborting";
         return;
-    } else {
-
-        // NOTE: GMODE handle
-        if (mode == ThermalModes::Gmode &&
-            m_currentMode != ThermalModes::Gmode) {
-            m_acpiUtils.executeAcpiCommand(0x25, 0x01);
-        }
-
-        if (m_currentMode == ThermalModes::Gmode) {
-            m_acpiUtils.executeAcpiCommand(0x25, 0x00);
-        }
-
-        if (mode == m_currentMode) {
-            LOG_S(WARNING) << "Current thermal mode is already set to: "
-                           << m_thermalModeToName(mode);
-            return;
-        } else {
-            LOG_S(INFO) << "Setting thermal mode to: "
-                        << m_thermalModeToName(mode);
-            m_acpiUtils.executeAcpiCommand(
-                0x15, 0x01, static_cast<int>(m_modeToSetCode[mode]));
-            m_currentMode = mode;
-        }
     }
+
+    // NOTE: GMODE handle
+    if (mode == ThermalModes::Gmode && m_currentMode != ThermalModes::Gmode) {
+        m_acpiUtils.executeAcpiCommand(0x25, 0x01);
+    }
+
+    if (m_currentMode == ThermalModes::Gmode) {
+        m_acpiUtils.executeAcpiCommand(0x25, 0x00);
+    }
+
+    if (mode == m_currentMode) {
+        LOG_S(WARNING) << "Current thermal mode is already set to: "
+                       << m_thermalModeToName(mode);
+        return;
+    }
+
+    LOG_S(INFO) << "Setting thermal mode to: " << m_thermalModeToName(mode);
+    m_acpiUtils.executeAcpiCommand(0x15, 0x01,
+                                   static_cast<int>(m_modeToSetCode[mode]));
+    m_currentMode = mode;
 }
 
 bool Thermals::supportsThemeralMode(ThermalModes mode) {
@@ -85,8 +90,12 @@ ThermalModeSet Thermals::m_mapToBitset(ThermalModes mode) {
     }
 }
 
-ThermalModes Thermals::queryThermalMode() {
+ThermalModes Thermals::m_queryThermalModeLocked() {
     int result = m_acpiUtils.executeAcpiCommand(0x14, 0x0b, 0x00);
+    if (result < 0) {
+        LOG_S(ERROR) << "Failed to query thermal mode";
+        return m_currentMode;
+    }
 
     // Use our map to look up the mode by code
     auto it = m_getCodeToMode.find(static_cast<std::uint8_t>(result));
@@ -101,31 +110,45 @@ ThermalModes Thermals::queryThermalMode() {
     return ThermalModes::Manual;
 }
 
-ThermalModes Thermals::getCurrentMode() { return queryThermalMode(); }
+ThermalModes Thermals::queryThermalMode() {
+    std::scoped_lock lock(m_mutex);
+    return m_queryThermalModeLocked();
+}
+
+ThermalModes Thermals::getCurrentMode() {
+    std::scoped_lock lock(m_mutex);
+    return m_queryThermalModeLocked();
+}
+
 const char *Thermals::getCurrentModeName() {
-    m_currentMode = queryThermalMode();
-    return m_thermalModeToName(m_currentMode);
+    std::scoped_lock lock(m_mutex);
+    return m_thermalModeToName(m_queryThermalModeLocked());
 }
 
 void Thermals::toggleGmode() {
-    if (queryThermalMode() == ThermalModes::Gmode) {
-        setThermalMode(m_defaultMode);
+    std::scoped_lock lock(m_mutex);
+    if (m_queryThermalModeLocked() == ThermalModes::Gmode) {
+        m_setThermalModeLocked(m_defaultMode);
     } else {
-        setThermalMode(ThermalModes::Gmode);
+        m_setThermalModeLocked(ThermalModes::Gmode);
     }
 }
 
 int Thermals::getCpuBoost() {
+    std::scoped_lock lock(m_mutex);
     return m_acpiUtils.executeAcpiCommand(0x14, 0x0c, 0x32);
 }
 int Thermals::getGpuBoost() {
+    std::scoped_lock lock(m_mutex);
     return m_acpiUtils.executeAcpiCommand(0x14, 0x0c, 0x33);
 }
 void Thermals::setCpuBoost(int boost) {
+    std::scoped_lock lock(m_mutex);
     m_acpiUtils.executeAcpiCommand(0x15, 0x02, 0x32, boost);
     LOG_S(INFO) << "Set CPU Boost to: " << boost << "%";
 }
 void Thermals::setGpuBoost(int boost) {
+    std::scoped_lock lock(m_mutex);
     if (strcmp(Helper::getDeviceName(), "Alienware Aurora R11") == 0) {
         // FIXME: Hacky fix for Aurora R11 as it have fans at 0x36 and 0x3a
         m_acpiUtils.executeAcpiCommand(0x15, 0x02, 0x36, boost);
