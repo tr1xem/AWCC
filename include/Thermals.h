@@ -8,6 +8,7 @@ class Thermals {
   private:
     static ThermalModeSet m_mapToBitset(ThermalModes mode);
     const char *m_thermalModeToName(ThermalModes mode);
+    static int m_sanitizeRpm(int rawRpm);
 
     std::unordered_map<ThermalModes, std::uint16_t> m_modeToSetCode;
     std::unordered_map<std::uint16_t, ThermalModes> m_getCodeToMode;
@@ -29,6 +30,8 @@ class Thermals {
     void setGpuBoost(int boost);
     int getCpuBoost();
     int getGpuBoost();
+    int getCpuRpm();
+    int getGpuRpm();
     ThermalModes getCurrentMode();
 
     ThermalModes queryThermalMode();

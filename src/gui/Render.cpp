@@ -6,9 +6,14 @@
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 #include "resource.h"
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <format>
 #include <loguru.hpp>
+#include <mutex>
 #include <string>
+#include <thread>
 #define GL_SILENCE_DEPRECATION
 #include <GLFW/glfw3.h>
 
@@ -93,13 +98,43 @@ bool RenderUi::Init(Thermals &thermals, AcpiUtils &acpiUtils,
 
     static bool turbo{acpiUtils.getTurboBoost()};
 
+    std::atomic<int> cpuRpm{thermals.getCpuRpm()};
+    std::atomic<int> gpuRpm{thermals.getGpuRpm()};
+
+    std::mutex rpmMutex;
+    std::condition_variable rpmCv;
+    bool stopRpmPolling{false};
+    std::atomic<bool> windowIconified{false};
+
+    constexpr auto kRpmPollInterval = std::chrono::milliseconds(1000);
+    std::thread rpmThread([&]() {
+        while (true) {
+            {
+                std::unique_lock lock(rpmMutex);
+                rpmCv.wait_for(lock, kRpmPollInterval,
+                               [&stopRpmPolling]() { return stopRpmPolling; });
+                if (stopRpmPolling) {
+                    break;
+                }
+            }
+            if (windowIconified.load(std::memory_order_relaxed)) {
+                continue;
+            }
+            cpuRpm.store(thermals.getCpuRpm(), std::memory_order_relaxed);
+            gpuRpm.store(thermals.getGpuRpm(), std::memory_order_relaxed);
+        }
+    });
+
     static int h, w;
     // glfwGetFramebufferSize(window, &w, &h);
     // keepWindowSizeFixed(window, w, h);
     // Main loop
     while (glfwWindowShouldClose(window) == 0) {
         glfwPollEvents();
-        if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) != 0) {
+        const bool isIconified =
+            glfwGetWindowAttrib(window, GLFW_ICONIFIED) != 0;
+        windowIconified.store(isIconified, std::memory_order_relaxed);
+        if (isIconified) {
             ImGui_ImplGlfw_Sleep(10);
             continue;
         }
@@ -114,7 +149,9 @@ bool RenderUi::Init(Thermals &thermals, AcpiUtils &acpiUtils,
 
         // LOG_S(INFO) << "Rendering" << h << w;
         Gui::App(h, w, thermals, acpiUtils, selected, gpuBoost, cpuBoost,
-                 *smallFont, *fontbold, brightness, effects, turbo);
+                 *smallFont, *fontbold, brightness, effects, turbo,
+                 cpuRpm.load(std::memory_order_relaxed),
+                 gpuRpm.load(std::memory_order_relaxed));
 
         // Rendering
         ImGui::Render();
@@ -141,6 +178,15 @@ bool RenderUi::Init(Thermals &thermals, AcpiUtils &acpiUtils,
 
         glfwSwapBuffers(window);
     }
+    {
+        std::scoped_lock lock(rpmMutex);
+        stopRpmPolling = true;
+    }
+    rpmCv.notify_all();
+    if (rpmThread.joinable()) {
+        rpmThread.join();
+    }
+
     // Cleanup
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();

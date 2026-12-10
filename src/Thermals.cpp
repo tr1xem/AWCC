@@ -115,11 +115,26 @@ void Thermals::toggleGmode() {
     }
 }
 
+int Thermals::m_sanitizeRpm(int rawRpm) {
+    // ACPI errors return -1 (0xffffffff) or 0xfffffff.
+    constexpr int kMaxValidRpm = 25000;
+    if (rawRpm < 0 || rawRpm > kMaxValidRpm) {
+        return -1;
+    }
+    return rawRpm;
+}
+
 int Thermals::getCpuBoost() {
     return m_acpiUtils.executeAcpiCommand(0x14, 0x0c, 0x32);
 }
 int Thermals::getGpuBoost() {
     return m_acpiUtils.executeAcpiCommand(0x14, 0x0c, 0x33);
+}
+int Thermals::getCpuRpm() {
+    return m_sanitizeRpm(m_acpiUtils.executeAcpiCommand(0x14, 0x05, 0x32));
+}
+int Thermals::getGpuRpm() {
+    return m_sanitizeRpm(m_acpiUtils.executeAcpiCommand(0x14, 0x05, 0x33));
 }
 void Thermals::setCpuBoost(int boost) {
     m_acpiUtils.executeAcpiCommand(0x15, 0x02, 0x32, boost);

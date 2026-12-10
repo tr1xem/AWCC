@@ -9,7 +9,7 @@ namespace Gui {
 void App(int h, int w, Thermals &thermals, AcpiUtils &acpiUtils,
          int &selectedMode, int &gpuBoost, int &cpuBoost, ImFont &smallFont,
          ImFont &fontbold, int &brightness, EffectController &effects,
-         bool &turbo);
+         bool &turbo, int cpuRpm, int gpuRpm);
 
 void SetupImGuiStyle();
 

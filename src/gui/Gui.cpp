@@ -7,8 +7,11 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include "helper.h"
 #include <GL/gl.h>
+#include <format>
+#include <optional>
 #include <stb_image.h>
 #include <string>
+#include <vector>
 
 void Gui::SetupImGuiStyle() {
 
@@ -360,10 +363,44 @@ static inline void GuiKeyboardLightingBar(int &selectedMode, ImVec4 &color,
         }
     }
 }
+static void RenderFanBoostHeader(const char *title, int boost, int rpm,
+                                 ImFont &fontbold, ImFont &smallFont) {
+    const std::string rpmText =
+        (rpm >= 0) ? std::format("{} RPM", rpm) : "-- RPM";
+    const std::string boostText = std::format("{}%", boost);
+    constexpr float kRpmGap = 12.0F;
+
+    ImGui::PushFont(&smallFont);
+    const float rpmWidth = ImGui::CalcTextSize(rpmText.c_str()).x;
+    ImGui::PopFont();
+
+    ImGui::PushFont(&fontbold);
+    const float boostWidth = ImGui::CalcTextSize(boostText.c_str()).x;
+    const float rightStart = ImGui::GetWindowWidth() -
+                             ImGui::GetStyle().WindowPadding.x - rpmWidth -
+                             kRpmGap - boostWidth;
+
+    ImGui::Text("%s", title);
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(rightStart);
+    ImGui::PopFont();
+
+    ImGui::PushFont(&smallFont);
+    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(180, 220, 230, 255));
+    ImGui::Text("%s", rpmText.c_str());
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+
+    ImGui::SameLine(0.0F, kRpmGap);
+    ImGui::PushFont(&fontbold);
+    ImGui::Text("%s", boostText.c_str());
+    ImGui::PopFont();
+}
+
 void Gui::App(int h, int w, Thermals &thermals, AcpiUtils &acpiUtils,
               int &selectedMode, int &gpuBoost, int &cpuBoost,
               ImFont &smallFont, ImFont &fontbold, int &brightness,
-              EffectController &effects, bool &turbo) {
+              EffectController &effects, bool &turbo, int cpuRpm, int gpuRpm) {
 
     static int kblastval = 50;
     static float kbtimer = 0.0F;
@@ -420,14 +457,8 @@ void Gui::App(int h, int w, Thermals &thermals, AcpiUtils &acpiUtils,
 
         // NOTE:: CPU FAN BOOST
         ImGui::Dummy(ImVec2(0, 10));
-        ImGui::PushFont(&fontbold);
-        ImGui::Text("CPU Fan Boost");
-        ImGui::SameLine();
-        ImGui::SetCursorPosX(ImGui::GetWindowWidth() -
-                             ImGui::CalcTextSize("00%").x -
-                             ImGui::GetStyle().ItemSpacing.x - 5.0F);
-        ImGui::Text("%d%%", cpuBoost);
-        ImGui::PopFont();
+        RenderFanBoostHeader("CPU Fan Boost", cpuBoost, cpuRpm, fontbold,
+                             smallFont);
         ImGui::Spacing();
         ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x);
         if (ImGui::SliderInt("##cpuBoost", &cpuBoost, 0, 100)) {
@@ -445,14 +476,8 @@ void Gui::App(int h, int w, Thermals &thermals, AcpiUtils &acpiUtils,
 
         // NOTE:: GPU FAN BOOST
         ImGui::Dummy(ImVec2(0, 10));
-        ImGui::PushFont(&fontbold);
-        ImGui::Text("GPU Fan Boost");
-        ImGui::SameLine();
-        ImGui::SetCursorPosX(ImGui::GetWindowWidth() -
-                             ImGui::CalcTextSize("00%").x -
-                             ImGui::GetStyle().ItemSpacing.x - 5.0F);
-        ImGui::Text("%d%%", gpuBoost);
-        ImGui::PopFont();
+        RenderFanBoostHeader("GPU Fan Boost", gpuBoost, gpuRpm, fontbold,
+                             smallFont);
         ImGui::Spacing();
         ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x);
         if (ImGui::SliderInt("##gpuBoost", &gpuBoost, 0, 100)) {
