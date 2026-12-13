@@ -1,5 +1,6 @@
 #include <string>
 
+#include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -87,12 +88,34 @@ const char *AcpiUtils::getPrefix() {
 int AcpiUtils::m_resolveDevicefromDatabase() {
     m_deviceName = Helper::getDeviceName();
     std::string path = "/etc/awcc/database.json";
+    if (const char *envPath = std::getenv("AWCC_DB_PATH");
+        envPath != nullptr && envPath[0] != '\0') {
+        path = envPath;
+    }
     std::ifstream file(path);
-    if (m_testMode) {
-        return 0;
+    if (!file && std::filesystem::exists("database.json")) {
+        path = "database.json";
+        file.open(path);
     }
 
+    auto populateFallbackZones = [this]() {
+        if (m_zones.empty()) {
+            for (size_t i = 0; i < m_keyboardZones.size(); ++i) {
+                ZoneDefinition def;
+                def.id = std::format("zone_{}", i + 1);
+                def.name = std::format("Zone {}", i + 1);
+                def.controller = LightingControllerType::ELC;
+                def.leds = {m_keyboardZones[i]};
+                m_zones.push_back(std::move(def));
+            }
+        }
+    };
+
     if (!file) {
+        if (m_testMode) {
+            populateFallbackZones();
+            return 0;
+        }
         LOG_S(ERROR) << "Failed to find database.json in :" << path;
         return -1;
     }
@@ -101,6 +124,10 @@ int AcpiUtils::m_resolveDevicefromDatabase() {
     file >> jsonHandel;
 
     if (!jsonHandel.contains(m_deviceName)) {
+        if (m_testMode) {
+            populateFallbackZones();
+            return 0;
+        }
         LOG_S(ERROR) << "Device not found: " << m_deviceName;
         deviceInfo(true);
         return -1;
@@ -134,8 +161,10 @@ int AcpiUtils::m_resolveDevicefromDatabase() {
                 m_keyboardZones.clear();
                 for (const auto &zone : device["keyboardZones"]) {
                     if (zone.is_string()) {
-                        m_keyboardZones.push_back(
-                            std::stoul(zone.get<std::string>(), nullptr, 16));
+                        m_keyboardZones.push_back(static_cast<uint8_t>(
+                            std::stoul(zone.get<std::string>(), nullptr, 16)));
+                    } else if (zone.is_number_unsigned()) {
+                        m_keyboardZones.push_back(zone.get<uint8_t>());
                     }
                 }
 #ifndef NDEBUG
@@ -148,6 +177,77 @@ int AcpiUtils::m_resolveDevicefromDatabase() {
                     << "keyboardZones exists but is not an array for device: "
                     << m_deviceName;
 #endif
+            }
+        }
+
+        auto parseHexOrInt = [](const json &val) -> uint32_t {
+            if (val.is_string()) {
+                return static_cast<uint32_t>(
+                    std::stoul(val.get<std::string>(), nullptr, 0));
+            }
+            if (val.is_number_unsigned()) {
+                return val.get<uint32_t>();
+            }
+            return 0;
+        };
+
+        if (device.contains("darfonKeyboard") &&
+            device["darfonKeyboard"].is_object()) {
+            const auto &dk = device["darfonKeyboard"];
+            m_darfonKeyboard.configured = true;
+            if (dk.contains("vendorId")) {
+                m_darfonKeyboard.vendorId =
+                    static_cast<uint16_t>(parseHexOrInt(dk["vendorId"]));
+            }
+            if (dk.contains("productId")) {
+                m_darfonKeyboard.productId =
+                    static_cast<uint16_t>(parseHexOrInt(dk["productId"]));
+            }
+            if (dk.contains("rows")) {
+                m_darfonKeyboard.rows = dk["rows"].get<uint8_t>();
+            }
+            if (dk.contains("cols")) {
+                m_darfonKeyboard.cols = dk["cols"].get<uint8_t>();
+            }
+            if (dk.contains("maxLed")) {
+                m_darfonKeyboard.maxLed = dk["maxLed"].get<uint8_t>();
+            }
+        }
+
+        m_zones.clear();
+        if (device.contains("zones") && device["zones"].is_array()) {
+            for (const auto &z : device["zones"]) {
+                if (!z.is_object() || !z.contains("id") ||
+                    !z.contains("leds") || !z["leds"].is_array()) {
+                    continue;
+                }
+                ZoneDefinition def;
+                def.id = z["id"].get<std::string>();
+                def.name = z.value("name", def.id);
+                const std::string ctrl = z.value("controller", "elc");
+                def.controller = (ctrl == "darfon")
+                                     ? LightingControllerType::Darfon
+                                     : LightingControllerType::ELC;
+                def.overlay = z.value("overlay", false);
+                for (const auto &led : z["leds"]) {
+                    def.leds.push_back(
+                        static_cast<uint8_t>(parseHexOrInt(led)));
+                }
+                if (!def.leds.empty()) {
+                    m_zones.push_back(std::move(def));
+                }
+            }
+        }
+
+        // Backwards compatibility: synthesize default ELC zones if none listed
+        if (m_zones.empty()) {
+            for (size_t i = 0; i < m_keyboardZones.size(); ++i) {
+                ZoneDefinition def;
+                def.id = std::format("zone_{}", i + 1);
+                def.name = std::format("Zone {}", i + 1);
+                def.controller = LightingControllerType::ELC;
+                def.leds = {m_keyboardZones[i]};
+                m_zones.push_back(std::move(def));
             }
         }
 
@@ -345,6 +445,25 @@ void AcpiUtils::deviceInfo(bool unknownDevice) {
             std::cout << "  Wave Effect\n";
         if (hasLightingMode(LightingSet::BackForthEffect))
             std::cout << "  Back Forth Effect\n";
+
+        if (!m_zones.empty()) {
+            std::cout << "Lighting zones configured:\n";
+            for (const auto &z : m_zones) {
+                std::cout << "  " << z.id << " (" << z.name << ") ["
+                          << (z.controller == LightingControllerType::Darfon
+                                  ? "Darfon"
+                                  : "ELC")
+                          << ", " << z.leds.size() << " LED(s)"
+                          << (z.overlay ? ", overlay" : "") << "]\n";
+            }
+        }
+        if (m_darfonKeyboard.configured) {
+            std::cout << std::format(
+                "Darfon per-key keyboard: {:04x}:{:04x} ({}x{}, {} LEDs)\n",
+                m_darfonKeyboard.vendorId, m_darfonKeyboard.productId,
+                m_darfonKeyboard.rows, m_darfonKeyboard.cols,
+                m_darfonKeyboard.maxLed);
+        }
     }
 }
 bool AcpiUtils::hasLightingMode(LightingSet l) const {

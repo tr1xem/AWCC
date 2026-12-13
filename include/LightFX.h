@@ -47,6 +47,7 @@ class LightFX {
     void deviceAcquire();
     void deviceClose();
     void deviceRelease();
+    [[nodiscard]] bool isAvailable() const { return m_deviceHandle != nullptr; }
 
     void SendAnimationConfigStart(uint16_t animationId);
     void SendAnimationConfigPlay(uint16_t animationId);

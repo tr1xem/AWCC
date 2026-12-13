@@ -121,7 +121,96 @@
     "Alienware m15 R4": {
         "featureSet": "1111111",
         "thermalModes": "11101111",
-        "lightingModes": "111111"
+        "lightingModes": "111111",
+        "keyboardZones": ["0x0", "0x1", "0x2", "0x3"],
+        "darfonKeyboard": {
+            "vendorId": "0x0d62",
+            "productId": "0x0a1c",
+            "rows": 7,
+            "cols": 20,
+            "maxLed": 140
+        },
+        "zones": [
+            {
+                "id": "power",
+                "name": "Power Button",
+                "controller": "elc",
+                "leds": ["0x2"]
+            },
+            {
+                "id": "lid",
+                "name": "Lid Logo",
+                "controller": "elc",
+                "leds": ["0x3"]
+            },
+            {
+                "id": "ring_1",
+                "name": "Rear Ring 1",
+                "controller": "elc",
+                "leds": ["0x0"]
+            },
+            {
+                "id": "ring_2",
+                "name": "Rear Ring 2",
+                "controller": "elc",
+                "leds": ["0x1"]
+            },
+            {
+                "id": "kbd_fn",
+                "name": "Keyboard Fn Row",
+                "controller": "darfon",
+                "leds": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+            },
+            {
+                "id": "kbd_left",
+                "name": "Keyboard Left",
+                "controller": "darfon",
+                "leds": [
+                    21, 22, 23, 24, 25,
+                    41, 42, 43, 44, 45,
+                    61, 62, 63, 64, 65,
+                    81, 82, 83, 84, 85,
+                    101, 102, 103, 104, 105
+                ]
+            },
+            {
+                "id": "kbd_middle",
+                "name": "Keyboard Middle",
+                "controller": "darfon",
+                "leds": [
+                    26, 27, 28, 29, 30,
+                    46, 47, 48, 49, 50,
+                    66, 67, 68, 69, 70,
+                    86, 87, 88, 89, 90,
+                    106, 107, 108, 109, 110
+                ]
+            },
+            {
+                "id": "kbd_right",
+                "name": "Keyboard Right",
+                "controller": "darfon",
+                "leds": [
+                    31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+                    51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
+                    71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
+                    91, 92, 93, 94, 95, 96, 97, 98, 99, 100,
+                    111, 112, 113
+                ]
+            },
+            {
+                "id": "kbd_arrows",
+                "name": "Keyboard Arrows",
+                "controller": "darfon",
+                "leds": [114, 115, 116, 134, 135, 136]
+            },
+            {
+                "id": "kbd_wasd",
+                "name": "Keyboard WASD",
+                "controller": "darfon",
+                "overlay": true,
+                "leds": [44, 63, 64, 65]
+            }
+        ]
     },
     "Alienware m15 Ryzen Ed. R5": {
         "thermalModes": "11110111",

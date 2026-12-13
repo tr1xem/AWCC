@@ -1,7 +1,9 @@
 #pragma once
 #include "Daemon.h"
+#include "LightingTypes.h"
 #include "database.h"
 #include <bitset>
+#include <vector>
 
 class AcpiUtils {
   private:
@@ -34,7 +36,15 @@ class AcpiUtils {
     [[nodiscard]] const std::vector<uint8_t> &getKeyboardZones() const {
         return m_keyboardZones;
     }
+    [[nodiscard]] const std::vector<ZoneDefinition> &getZones() const {
+        return m_zones;
+    }
+    [[nodiscard]] const DarfonKeyboardConfig &getDarfonKeyboardConfig() const {
+        return m_darfonKeyboard;
+    }
 
   private:
     std::vector<uint8_t> m_keyboardZones = {0x00, 0x01, 0x02, 0x03};
+    std::vector<ZoneDefinition> m_zones;
+    DarfonKeyboardConfig m_darfonKeyboard;
 };

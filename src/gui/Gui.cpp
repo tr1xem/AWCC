@@ -7,6 +7,9 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include "helper.h"
 #include <GL/gl.h>
+#include <algorithm>
+#include <array>
+#include <format>
 #include <stb_image.h>
 #include <string>
 
@@ -288,76 +291,281 @@ static inline uint32_t ToRGB(const ImVec4 &color) {
     return ((uint32_t)(color.x * 255.0F) << 16) |
            ((uint32_t)(color.y * 255.0F) << 8) | ((uint32_t)(color.z * 255.0F));
 }
-static inline void GuiKeyboardLightingBar(int &selectedMode, ImVec4 &color,
-                                          bool &colorEnabled,
-                                          EffectController &effects) {
-    static const std::vector<const char *> modes = {
-        "Static",  "Breathe",        "Spectrum",    "Wave",
-        "Rainbow", "Back and Forth", "Default blue"};
 
-    float comboWidth = 180.0F;
-    float buttonWidth = 180.0F;
-    float colorLabelWidth = ImGui::CalcTextSize("Color").x;
-    float colorButtonWidth = ImGui::GetFrameHeight();
-    float colorGap = 8.0F;
-    float colorGroupWidth = colorLabelWidth + colorGap + colorButtonWidth;
+static inline ImVec4 FromRGB(uint32_t color) {
+    return ImVec4(static_cast<float>((color >> 16) & 0xFF) / 255.0F,
+                  static_cast<float>((color >> 8) & 0xFF) / 255.0F,
+                  static_cast<float>(color & 0xFF) / 255.0F, 1.0F);
+}
 
-    float y = ImGui::GetCursorPosY();
+static inline ImU32 ToImCol32(uint32_t color, uint8_t alpha = 255) {
+    return IM_COL32((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF,
+                    alpha);
+}
 
-    // --- Combo: left ---
+static void GuiLightingPanel(EffectController &effects, int &brightness,
+                             int &kblastval, float &kbtimer,
+                             float debounceSeconds, ImFont &fontbold) {
+    static const std::array<const char *, 8> modes = {
+        "Static",  "Breathe",        "Spectrum",     "Wave",
+        "Rainbow", "Back and Forth", "Default blue", "Off"};
+
+    static std::string selectedTarget = "all";
+    static std::string selectedLabel = "All Zones";
+    static int selectedEffectIdx = 0;
+    static ImVec4 selectedColor = ImVec4(0.0F, 1.0F, 1.0F, 1.0F);
+    static bool stateLoaded = false;
+
+    const auto &zones = effects.getZones();
+    const bool hasElc = effects.hasControllerType(LightingControllerType::ELC);
+    const bool hasDarfon =
+        effects.hasControllerType(LightingControllerType::Darfon);
+
+    auto syncControlsFromTarget = [&](const std::string &targetId,
+                                      const std::string &label) {
+        selectedTarget = targetId;
+        selectedLabel = label;
+
+        ZoneState sample;
+        bool foundSample = false;
+        if (targetId == "all") {
+            if (!zones.empty()) {
+                sample = effects.getZoneState(zones.front().id);
+                foundSample = true;
+            }
+        } else if (targetId == "chassis") {
+            for (const auto &z : zones) {
+                if (z.controller == LightingControllerType::ELC) {
+                    sample = effects.getZoneState(z.id);
+                    foundSample = true;
+                    break;
+                }
+            }
+        } else if (targetId == "keyboard") {
+            for (const auto &z : zones) {
+                if (z.controller == LightingControllerType::Darfon &&
+                    !z.overlay) {
+                    sample = effects.getZoneState(z.id);
+                    foundSample = true;
+                    break;
+                }
+            }
+        } else {
+            sample = effects.getZoneState(targetId);
+            foundSample = true;
+        }
+
+        if (foundSample) {
+            selectedEffectIdx = static_cast<int>(sample.effect);
+            selectedColor = FromRGB(sample.color);
+            brightness = static_cast<int>(sample.brightness);
+            kblastval = brightness;
+            kbtimer = 0.0F;
+        }
+    };
+
+    if (!stateLoaded && !zones.empty()) {
+        syncControlsFromTarget("all", "All Zones");
+        stateLoaded = true;
+    }
+
+    // Header + quick group selector pills
+    ImGui::PushFont(&fontbold);
+    ImGui::Text("Lighting Control");
+    ImGui::PopFont();
+    ImGui::Dummy(ImVec2(0, 4));
+
+    auto groupPill = [&](const char *label, const char *targetId, float width) {
+        const bool isSelected = (selectedTarget == targetId);
+        if (isSelected) {
+            ImGui::PushStyleColor(ImGuiCol_Button,
+                                  ImVec4(0.08F, 0.36F, 0.42F, 1.0F));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                                  ImVec4(0.10F, 0.44F, 0.50F, 1.0F));
+        }
+        if (ImGui::Button(label, ImVec2(width, 28.0F))) {
+            syncControlsFromTarget(targetId, label);
+        }
+        if (isSelected) {
+            ImGui::PopStyleColor(2);
+        }
+    };
+
+    const float availWidth = ImGui::GetContentRegionAvail().x;
+    const float pillGap = 8.0F;
+    if (hasElc && hasDarfon) {
+        const float pillW = (availWidth - 2.0F * pillGap) / 3.0F;
+        groupPill("All Zones", "all", pillW);
+        ImGui::SameLine(0.0F, pillGap);
+        groupPill("Chassis (All)", "chassis", pillW);
+        ImGui::SameLine(0.0F, pillGap);
+        groupPill("Keyboard (All)", "keyboard", pillW);
+    } else {
+        groupPill("All Zones", "all", availWidth);
+    }
+
+    // Scrollable individual zone list
+    if (!zones.empty()) {
+        ImGui::Dummy(ImVec2(0, 4));
+        const float listHeight = std::min(
+            165.0F,
+            std::max(60.0F, (static_cast<float>(zones.size()) * 30.0F) + 12.0F));
+        ImGui::BeginChild("##ZoneList", ImVec2(availWidth, listHeight),
+                          ImGuiChildFlags_Borders);
+        for (const auto &z : zones) {
+            const ZoneState st = effects.getZoneState(z.id);
+            const bool isSelected = (selectedTarget == z.id);
+
+            ImGui::PushID(z.id.c_str());
+            const float rowHeight = 26.0F;
+            const ImVec2 rowStart = ImGui::GetCursorScreenPos();
+            const float rowWidth = ImGui::GetContentRegionAvail().x;
+
+            if (ImGui::Selectable("##zoneRow", isSelected, 0,
+                                  ImVec2(rowWidth, rowHeight))) {
+                syncControlsFromTarget(z.id, z.name);
+            }
+
+            ImDrawList *draw = ImGui::GetWindowDrawList();
+            const float centerY = rowStart.y + (rowHeight * 0.5F);
+
+            // Live color swatch
+            ImU32 swatchCol = ToImCol32(st.color);
+            if (!st.enabled || st.effect == LightingEffect::Off) {
+                swatchCol = IM_COL32(65, 70, 82, 255);
+            } else if (st.effect == LightingEffect::DefaultBlue) {
+                swatchCol = IM_COL32(0, 255, 255, 255);
+            } else if (st.effect == LightingEffect::Rainbow ||
+                       st.effect == LightingEffect::Spectrum) {
+                swatchCol = IM_COL32(255, 140, 220, 255);
+            }
+            draw->AddCircleFilled(ImVec2(rowStart.x + 12.0F, centerY), 6.0F,
+                                  swatchCol);
+            draw->AddCircle(ImVec2(rowStart.x + 12.0F, centerY), 6.0F,
+                            IM_COL32(200, 210, 225, 160), 0, 1.0F);
+
+            // Zone name + controller badge
+            const char *tag =
+                (z.controller == LightingControllerType::Darfon) ? "[Kbd]"
+                                                                 : "[Chassis]";
+            const float textY = centerY - (ImGui::GetFontSize() * 0.5F);
+            draw->AddText(ImVec2(rowStart.x + 26.0F, textY),
+                          IM_COL32(240, 245, 255, 255), z.name.c_str());
+
+            const float nameW = ImGui::CalcTextSize(z.name.c_str()).x;
+            draw->AddText(ImVec2(rowStart.x + 34.0F + nameW, textY),
+                          IM_COL32(125, 140, 165, 255), tag);
+
+            // Right-aligned live status
+            std::string statusText;
+            if (z.overlay && !st.enabled) {
+                statusText = "Inherited";
+            } else if (st.effect == LightingEffect::Off) {
+                statusText = "Off";
+            } else {
+                statusText = std::format("{} {}%",
+                                         lightingEffectName(st.effect),
+                                         static_cast<int>(st.brightness));
+            }
+            const float statusW = ImGui::CalcTextSize(statusText.c_str()).x;
+            draw->AddText(
+                ImVec2(rowStart.x + rowWidth - statusW - 8.0F, textY),
+                IM_COL32(150, 215, 225, 255), statusText.c_str());
+
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+    }
+
+    // Active target indicator + optional overlay toggle
+    ImGui::Dummy(ImVec2(0, 4));
+    ImGui::TextColored(ImVec4(0.0F, 0.90F, 0.95F, 1.0F), "Target: %s",
+                       selectedLabel.c_str());
+
+    const ZoneDefinition *selectedZoneDef = nullptr;
+    for (const auto &z : zones) {
+        if (z.id == selectedTarget) {
+            selectedZoneDef = &z;
+            break;
+        }
+    }
+    if (selectedZoneDef != nullptr && selectedZoneDef->overlay) {
+        bool overrideEnabled = effects.getZoneState(selectedZoneDef->id).enabled;
+        ImGui::SameLine(0.0F, 16.0F);
+        if (ImGui::Checkbox("Custom Override", &overrideEnabled)) {
+            effects.setZoneEnabled(selectedZoneDef->id, overrideEnabled);
+        }
+    }
+
+    // Effect combo + Color picker + Apply button
+    ImGui::Dummy(ImVec2(0, 2));
+    const float comboWidth = 185.0F;
+    const float buttonWidth = 155.0F;
+    const float colorLabelWidth = ImGui::CalcTextSize("Color").x;
+    const float colorButtonWidth = ImGui::GetFrameHeight();
+    const float colorGap = 8.0F;
+    const float colorGroupWidth = colorLabelWidth + colorGap + colorButtonWidth;
+    const float y = ImGui::GetCursorPosY();
+
     ImGui::PushItemWidth(comboWidth);
-    ImGui::Combo("##mode", &selectedMode, modes.data(), modes.size());
+    ImGui::Combo("##mode", &selectedEffectIdx, modes.data(),
+                 static_cast<int>(modes.size()));
     ImGui::PopItemWidth();
 
-    // --- Center color group ---
-    // Calculate available width for center
-    float fullWidth = ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX();
-    float centerStart = (fullWidth - colorGroupWidth) / 2.0F;
+    const float fullWidth =
+        ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX();
+    const float centerStart =
+        comboWidth + ((fullWidth - comboWidth - buttonWidth - colorGroupWidth) *
+                      0.5F);
 
     ImGui::SameLine();
     ImGui::SetCursorPosY(y);
-    ImGui::SetCursorPosX(centerStart);
-    bool canPickColor = (selectedMode == 0 || selectedMode == 1 ||
-                         selectedMode == 3 || selectedMode == 5);
+    ImGui::SetCursorPosX(std::max(centerStart, comboWidth + 12.0F));
+    const bool canPickColor =
+        (selectedEffectIdx == 0 || selectedEffectIdx == 1 ||
+         selectedEffectIdx == 3 || selectedEffectIdx == 5);
 
     ImGui::BeginDisabled(!canPickColor);
     ImGui::BeginGroup();
     ImGui::TextUnformatted("Color");
     ImGui::SameLine(0, colorGap);
-    ImGui::ColorEdit3("##color", (float *)&color, ImGuiColorEditFlags_NoInputs);
-    ImGui::EndDisabled();
+    ImGui::ColorEdit3("##color", reinterpret_cast<float *>(&selectedColor),
+                      ImGuiColorEditFlags_NoInputs);
     ImGui::EndGroup();
+    ImGui::EndDisabled();
 
-    // --- Right: Apply button ---
     ImGui::SameLine();
     ImGui::SetCursorPosY(y);
     ImGui::SetCursorPosX(fullWidth - buttonWidth);
     if (ImGui::Button("Apply", ImVec2(buttonWidth, 0))) {
-        uint32_t color32 = ToRGB(color);
-        constexpr uint16_t defaultDuration = 1000;
-        switch (selectedMode) {
-        case 0:
-            effects.StaticColor(color32);
-            break;
-        case 1:
-            effects.Breathe(color32);
-            break;
-        case 2:
-            effects.Spectrum(1000);
-            break;
-        case 3:
-            effects.Wave(color32);
-            break;
-        case 4:
-            effects.Rainbow(500);
-            break;
-        case 5:
-            effects.BackAndForth(color32);
-            break;
-        case 6:
-            effects.DefaultBlue();
-            break;
-        }
+        const uint32_t color32 = ToRGB(selectedColor);
+        const auto effect = static_cast<LightingEffect>(selectedEffectIdx);
+        const uint16_t dur = (effect == LightingEffect::Rainbow) ? 500 : 1000;
+        effects.applyTargetEffect(selectedTarget, effect, color32, dur);
+    }
+
+    // Target Brightness slider
+    ImGui::Dummy(ImVec2(0, 6));
+    ImGui::PushFont(&fontbold);
+    ImGui::Text("Brightness (%s)", selectedLabel.c_str());
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(ImGui::GetWindowWidth() -
+                         ImGui::CalcTextSize("100%").x -
+                         ImGui::GetStyle().ItemSpacing.x - 5.0F);
+    ImGui::Text("%d%%", brightness);
+    ImGui::PopFont();
+    ImGui::Dummy(ImVec2(0, 3));
+    ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x);
+    if (ImGui::SliderInt("##kbbrightness", &brightness, 0, 100)) {
+        kbtimer = 0.0F;
+    } else {
+        kbtimer += ImGui::GetIO().DeltaTime;
+    }
+    ImGui::PopItemWidth();
+    if (brightness != kblastval && kbtimer > debounceSeconds) {
+        kblastval = brightness;
+        effects.applyTargetBrightness(selectedTarget,
+                                      static_cast<uint8_t>(brightness));
     }
 }
 void Gui::App(int h, int w, Thermals &thermals, AcpiUtils &acpiUtils,
@@ -468,42 +676,10 @@ void Gui::App(int h, int w, Thermals &thermals, AcpiUtils &acpiUtils,
             thermals.setGpuBoost(gpuBoost);
         }
 
-        // NOTE : KB LIGHTING
-        ImGui::Dummy(ImVec2(0, 10));
-        ImGui::PushFont(&fontbold);
-        ImGui::Text("Keyboard Lighting Effects");
-        ImGui::PopFont();
-        ImGui::Dummy(ImVec2(0, 5));
-        static int kb_selectedMode = 0;
-        static ImVec4 kb_color = ImVec4(1.F, 0.F, 0.F, 1.F);
-        static bool kb_colorEnabled = true;
-
-        GuiKeyboardLightingBar(kb_selectedMode, kb_color, kb_colorEnabled,
-                               effects);
-
-        // NOTE:: Brightness
-        ImGui::Dummy(ImVec2(0, 10));
-        ImGui::PushFont(&fontbold);
-        ImGui::Text("Keyboard Brightness");
-        ImGui::SameLine();
-        ImGui::SetCursorPosX(ImGui::GetWindowWidth() -
-                             ImGui::CalcTextSize("00%").x -
-                             ImGui::GetStyle().ItemSpacing.x - 5.0F);
-        ImGui::Text("%d%%", brightness);
-        ImGui::PopFont();
-        ImGui::Dummy(ImVec2(0, 5));
-        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x);
-        if (ImGui::SliderInt("##kbbrightness", &brightness, 0, 100)) {
-            kbtimer = 0.0F;
-        } else {
-            kbtimer +=
-                ImGui::GetIO().DeltaTime; // Accumulate time when not changing
-        }
-        ImGui::PopItemWidth();
-        if (brightness != kblastval && kbtimer > debounceSeconds) {
-            kblastval = brightness;
-            effects.Brightness(brightness);
-        }
+        // NOTE : LIGHTING CONTROL (CHASSIS + PER-ZONE KEYBOARD)
+        ImGui::Dummy(ImVec2(0, 8));
+        GuiLightingPanel(effects, brightness, kblastval, kbtimer,
+                         debounceSeconds, fontbold);
 
         // NOTE :: TURBO BOOST
         ImGui::Dummy(ImVec2(0, 10));
