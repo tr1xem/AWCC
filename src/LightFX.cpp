@@ -1,8 +1,10 @@
 #include "LightFX.h"
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <loguru.hpp>
+#include <thread>
 #include <vector>
 
 LightFX::LightFX() { LOG_S(INFO) << "LightFX Module initialized"; }
@@ -131,6 +133,7 @@ void LightFX::m_deviceSend(std::span<const uint8_t> data) {
         }
         return;
     }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
 }
 
 void LightFX::m_deviceReceive(std::span<uint8_t> out) {
@@ -220,6 +223,7 @@ void LightFX::SendAnimationConfigSave(uint16_t animationId) {
         static_cast<uint8_t>(animationId & 0xFF),
     };
     m_deviceSend(std::span(packet));
+    std::this_thread::sleep_for(std::chrono::milliseconds(35));
 }
 
 void LightFX::SendAnimationRemove(uint16_t animationId) {
@@ -232,6 +236,7 @@ void LightFX::SendAnimationRemove(uint16_t animationId) {
         static_cast<uint8_t>(animationId & 0xFF),
     };
     m_deviceSend(std::span(packet));
+    std::this_thread::sleep_for(std::chrono::milliseconds(35));
 }
 
 void LightFX::SendAnimationPlay(uint16_t animationId) {

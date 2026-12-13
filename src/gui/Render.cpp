@@ -96,6 +96,8 @@ bool RenderUi::Init(Thermals &thermals, AcpiUtils &acpiUtils,
     static int h, w;
     // glfwGetFramebufferSize(window, &w, &h);
     // keepWindowSizeFixed(window, w, h);
+    effects.startAnimationLoop();
+
     // Main loop
     while (glfwWindowShouldClose(window) == 0) {
         glfwPollEvents();
@@ -141,6 +143,8 @@ bool RenderUi::Init(Thermals &thermals, AcpiUtils &acpiUtils,
 
         glfwSwapBuffers(window);
     }
+    effects.stopAnimationLoop();
+
     // Cleanup
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();

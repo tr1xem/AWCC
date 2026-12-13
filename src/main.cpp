@@ -10,8 +10,10 @@
 #include <ios>
 #include <iostream>
 #include <loguru.hpp>
+#include <sstream>
 #include <string>
 #include <unistd.h> // for geteuid()
+#include <vector>
 
 // TODO: Added checks for various lightparts
 namespace awcc {
@@ -56,8 +58,9 @@ App Commands:
   --test-mode              Run in test mode (bypasses device detection)
   -v                       Runs app in verbose mosde
 
-Keyboard Lighting Controls:
-  brightness <0-100>       Set keyboard brightness
+Lighting Controls (optional --zone / -z <all|chassis|keyboard|zone_id>):
+  zones                    List available lighting zones and current states
+  brightness <0-100>       Set brightness (for all zones or --zone target)
   static     <color_hex>   Set static color
   spectrum                 Color spectrum effect
   breathe    <color_hex>   Breathing effect
@@ -65,6 +68,8 @@ Keyboard Lighting Controls:
   wave       <color_hex>   Wave effect
   bkf        <color_hex>   Back and forth effect
   defaultblue              Default blue color
+  off                      Turn lighting off (for all zones or --zone target)
+  inherit                  Disable overlay zone override (e.g. --zone kbd_wasd)
 
 Fan Controls (Run as root):
   qm                       Query current fan mode
@@ -98,21 +103,69 @@ System Information:
               << "\n";
 }
 
-static inline uint32_t parseHexColor(const std::string &hex) {
+static inline uint32_t parseHexColor(std::string hex) {
+    if (hex.starts_with("#")) {
+        hex.erase(0, 1);
+    } else if (hex.starts_with("0x") || hex.starts_with("0X")) {
+        hex.erase(0, 2);
+    }
     uint32_t color = 0;
     std::stringstream ss;
     ss << std::hex << hex;
     ss >> color;
-    return color;
+    return color & 0xFFFFFF;
+}
+
+static void printZones(const EffectController &effects) {
+    const auto &zones = effects.getZones();
+    if (zones.empty()) {
+        std::cout << "No lighting zones configured.\n";
+        return;
+    }
+    std::cout << "Group targets: all, chassis, keyboard\n";
+    std::cout << "Individual zones:\n";
+    for (const auto &z : zones) {
+        const auto st = effects.getZoneState(z.id);
+        const char *ctrl =
+            (z.controller == LightingControllerType::Darfon) ? "Darfon" : "ELC";
+        std::cout << std::format(
+            "  {:<12} {:<18} [{:<6}] effect={:<14} color=#{:06X} "
+            "brightness={:3d}%{}\n",
+            z.id, z.name, ctrl, lightingEffectName(st.effect), st.color,
+            static_cast<int>(st.brightness),
+            z.overlay ? (st.enabled ? " (override active)" : " (inherited)")
+                      : "");
+    }
 }
 
 static int handleCliCommands(std::span<char *> args, EffectController &effects,
                              Thermals &thermals, AcpiUtils &acpiUtils) {
-    if (args.size() < 2) {
+    // Parse optional global flags (--zone/-z, -v, --test-mode) and collect
+    // positional command arguments.
+    std::string zoneTarget = "all";
+    std::vector<std::string> positional;
+    for (size_t i = 1; i < args.size(); ++i) {
+        std::string_view arg{args[i]};
+        if (arg == "--zone" || arg == "-z") {
+            if ((i + 1) >= args.size()) {
+                std::cerr << "Missing target name after " << arg << "\n";
+                return 1;
+            }
+            zoneTarget = args[++i];
+        } else if (arg.starts_with("--zone=")) {
+            zoneTarget = std::string(arg.substr(7));
+        } else if (arg == "-v" || arg == "--test-mode") {
+            continue;
+        } else {
+            positional.emplace_back(arg);
+        }
+    }
+
+    if (positional.empty()) {
         printHelp();
         return 0;
     }
-    std::string_view cmd = args[1];
+    std::string_view cmd = positional[0];
 
     // Help
     if (cmd == "-h" || cmd == "--help" || cmd == "help") {
@@ -121,48 +174,114 @@ static int handleCliCommands(std::span<char *> args, EffectController &effects,
     }
 
     // Lighting Controls
-    if (cmd == "static" && args.size() > 2) {
-        uint32_t color = parseHexColor(args[2]);
-        effects.StaticColor(color);
-        std::cout << "Set static color: " << args[2] << "\n";
+    if (cmd == "zones") {
+        printZones(effects);
         return 0;
     }
-    if (cmd == "breathe" && args.size() > 2) {
-        uint32_t color = parseHexColor(args[2]);
-        effects.Breathe(color);
-        std::cout << "Set breathe color: " << args[2] << "\n";
+    if (cmd == "static" && positional.size() > 1) {
+        uint32_t color = parseHexColor(positional[1]);
+        if (!effects.applyTargetEffect(zoneTarget, LightingEffect::Static,
+                                       color)) {
+            std::cerr << "Unknown zone: " << zoneTarget << "\n";
+            return 1;
+        }
+        std::cout << "Set static color #" << std::format("{:06X}", color)
+                  << " on zone: " << zoneTarget << "\n";
         return 0;
     }
-    if (cmd == "wave" && args.size() > 2) {
-        uint32_t color = parseHexColor(args[2]);
-        effects.Wave(color);
-        std::cout << "Set wave color: " << args[2] << "\n";
+    if (cmd == "breathe" && positional.size() > 1) {
+        uint32_t color = parseHexColor(positional[1]);
+        if (!effects.applyTargetEffect(zoneTarget, LightingEffect::Breathe,
+                                       color)) {
+            std::cerr << "Unknown zone: " << zoneTarget << "\n";
+            return 1;
+        }
+        std::cout << "Set breathe color #" << std::format("{:06X}", color)
+                  << " on zone: " << zoneTarget << "\n";
         return 0;
     }
-    if (cmd == "bkf" && args.size() > 2) {
-        uint32_t color = parseHexColor(args[2]);
-        effects.BackAndForth(color);
-        std::cout << "Set back and forth color: " << args[2] << "\n";
+    if (cmd == "wave" && positional.size() > 1) {
+        uint32_t color = parseHexColor(positional[1]);
+        if (!effects.applyTargetEffect(zoneTarget, LightingEffect::Wave,
+                                       color)) {
+            std::cerr << "Unknown zone: " << zoneTarget << "\n";
+            return 1;
+        }
+        std::cout << "Set wave color #" << std::format("{:06X}", color)
+                  << " on zone: " << zoneTarget << "\n";
         return 0;
     }
-    if (cmd == "brightness" && args.size() > 2) {
-        effects.Brightness(std::stoi(args[2]));
-        std::cout << "Set brightness to " << args[2] << "\n";
+    if (cmd == "bkf" && positional.size() > 1) {
+        uint32_t color = parseHexColor(positional[1]);
+        if (!effects.applyTargetEffect(zoneTarget, LightingEffect::BackAndForth,
+                                       color)) {
+            std::cerr << "Unknown zone: " << zoneTarget << "\n";
+            return 1;
+        }
+        std::cout << "Set back and forth color #"
+                  << std::format("{:06X}", color)
+                  << " on zone: " << zoneTarget << "\n";
+        return 0;
+    }
+    if (cmd == "brightness" && positional.size() > 1) {
+        int val = 0;
+        try {
+            val = std::clamp(std::stoi(positional[1]), 0, 100);
+        } catch (const std::exception &) {
+            std::cerr << "Invalid brightness value: " << positional[1] << "\n";
+            return 1;
+        }
+        if (!effects.applyTargetBrightness(zoneTarget,
+                                           static_cast<uint8_t>(val))) {
+            std::cerr << "Unknown zone: " << zoneTarget << "\n";
+            return 1;
+        }
+        std::cout << "Set brightness to " << val
+                  << "% on zone: " << zoneTarget << "\n";
         return 0;
     }
     if (cmd == "spectrum") {
-        effects.Spectrum(1000);
-        std::cout << "Set spectrum Mode \n";
+        if (!effects.applyTargetEffect(zoneTarget, LightingEffect::Spectrum,
+                                       0x00FFFF, 1000)) {
+            std::cerr << "Unknown zone: " << zoneTarget << "\n";
+            return 1;
+        }
+        std::cout << "Set spectrum mode on zone: " << zoneTarget << "\n";
         return 0;
     }
     if (cmd == "rainbow") {
-        effects.Rainbow(500);
-        std::cout << "Set rainbow mode \n";
+        if (!effects.applyTargetEffect(zoneTarget, LightingEffect::Rainbow,
+                                       0x00FFFF, 500)) {
+            std::cerr << "Unknown zone: " << zoneTarget << "\n";
+            return 1;
+        }
+        std::cout << "Set rainbow mode on zone: " << zoneTarget << "\n";
         return 0;
     }
     if (cmd == "defaultblue") {
-        effects.DefaultBlue();
-        std::cout << "Set default blue color." << "\n";
+        if (!effects.applyTargetEffect(zoneTarget, LightingEffect::DefaultBlue,
+                                       0x00FFFF, 1000)) {
+            std::cerr << "Unknown zone: " << zoneTarget << "\n";
+            return 1;
+        }
+        std::cout << "Set default blue color on zone: " << zoneTarget << "\n";
+        return 0;
+    }
+    if (cmd == "off") {
+        if (!effects.applyTargetEffect(zoneTarget, LightingEffect::Off,
+                                       0x000000)) {
+            std::cerr << "Unknown zone: " << zoneTarget << "\n";
+            return 1;
+        }
+        std::cout << "Turned off lighting on zone: " << zoneTarget << "\n";
+        return 0;
+    }
+    if (cmd == "inherit") {
+        if (!effects.setZoneEnabled(zoneTarget, false)) {
+            std::cerr << "Unknown zone: " << zoneTarget << "\n";
+            return 1;
+        }
+        std::cout << "Disabled custom override on zone: " << zoneTarget << "\n";
         return 0;
     }
     // Fan Controls
@@ -221,9 +340,9 @@ static int handleCliCommands(std::span<char *> args, EffectController &effects,
         std::cout << "Cpu Boost: " << thermals.getCpuBoost() << "\n";
         return 0;
     }
-    if (cmd == "scb" && args.size() > 2) {
-        thermals.setCpuBoost(std::stoi(args[2]));
-        std::cout << "Set CPU fan boost: " << args[2] << "\n";
+    if (cmd == "scb" && positional.size() > 1) {
+        thermals.setCpuBoost(std::stoi(positional[1]));
+        std::cout << "Set CPU fan boost: " << positional[1] << "\n";
         return 0;
     }
     if (cmd == "gb") {
@@ -231,16 +350,16 @@ static int handleCliCommands(std::span<char *> args, EffectController &effects,
         std::cout << "Get GPU fan boost." << "\n";
         return 0;
     }
-    if (cmd == "sgb" && args.size() > 2) {
-        thermals.setGpuBoost(std::stoi(args[2]));
-        std::cout << "Set GPU fan boost: " << args[2] << "\n";
+    if (cmd == "sgb" && positional.size() > 1) {
+        thermals.setGpuBoost(std::stoi(positional[1]));
+        std::cout << "Set GPU fan boost: " << positional[1] << "\n";
         return 0;
     }
 
-    if (cmd == "setturbo" || cmd == "st" && args.size() > 2) {
-        acpiUtils.setTurboBoost(std::stoi(args[2]) != 0);
+    if ((cmd == "setturbo" || cmd == "st") && positional.size() > 1) {
+        acpiUtils.setTurboBoost(std::stoi(positional[1]) != 0);
         std::cout << "Set Turbo Boost to: " << std::boolalpha
-                  << std::stoi(args[2]) << "\n";
+                  << (std::stoi(positional[1]) != 0) << "\n";
         return 0;
     }
 
@@ -313,10 +432,11 @@ int main(int argc, char *argv[]) {
         Daemon daemon(effects);
 
         LOG_S(INFO) << "Initializing AcpiUtils Module";
-        bool testMode = awcc::shouldRunTestMode(args);
-        AcpiUtils acpiUtils(daemon, testMode);
+        AcpiUtils acpiUtils(daemon, true);
 
         effects.setZones(acpiUtils.getKeyboardZones());
+        effects.configureZones(acpiUtils.getZones(),
+                               acpiUtils.getDarfonKeyboardConfig());
 
         LOG_S(INFO) << "Initializing Thermals Module";
         Thermals awccthermals(acpiUtils);
@@ -343,10 +463,11 @@ int main(int argc, char *argv[]) {
         Daemon daemon(effects);
 
         LOG_S(INFO) << "Initializing AcpiUtils Module";
-        bool testMode = awcc::shouldRunTestMode(args);
         AcpiUtils acpiUtils(daemon, true);
 
         effects.setZones(acpiUtils.getKeyboardZones());
+        effects.configureZones(acpiUtils.getZones(),
+                               acpiUtils.getDarfonKeyboardConfig());
 
         LOG_S(INFO) << "Initializing Thermals Module";
         Thermals awccthermals(acpiUtils);
@@ -374,10 +495,11 @@ int main(int argc, char *argv[]) {
         Daemon daemon(effects);
 
         LOG_S(INFO) << "Initializing AcpiUtils Module";
-        bool testMode = awcc::shouldRunTestMode(args);
-        AcpiUtils acpiUtils(daemon, testMode);
+        AcpiUtils acpiUtils(daemon, true);
 
         effects.setZones(acpiUtils.getKeyboardZones());
+        effects.configureZones(acpiUtils.getZones(),
+                               acpiUtils.getDarfonKeyboardConfig());
 
         LOG_S(INFO) << "Initializing Thermals Module";
         Thermals awccthermals(acpiUtils);
