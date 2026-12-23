@@ -138,7 +138,7 @@ void Gui::SetupImGuiStyle() {
         0.9372549057006836F, 0.9372549057006836F, 0.9372549057006836F, 1.0F);
     style.Colors[ImGuiCol_DragDropTarget] =
         ImVec4(0.4980392158031464F, 0.5137255191802979F, 1.0F, 1.0F);
-    style.Colors[ImGuiCol_NavHighlight] =
+    style.Colors[ImGuiCol_NavCursor] =
         ImVec4(0.2666666805744171F, 0.2901960909366608F, 1.0F, 1.0F);
     style.Colors[ImGuiCol_NavWindowingHighlight] =
         ImVec4(0.4980392158031464F, 0.5137255191802979F, 1.0F, 1.0F);
