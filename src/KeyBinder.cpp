@@ -1,12 +1,16 @@
 #include "KeyBinder.h"
+#include <cerrno>
+#include <cstring>
 #include <fcntl.h>
 #include <filesystem>
 #include <loguru.hpp>
-#include <thread>
+#include <poll.h>
+#include <sys/eventfd.h>
 #include <unistd.h>
 
 KeyBinder::KeyBinder(const std::string &target_device_name, double timeout_sec)
-    : fd_(-1), dev_(nullptr), m_isRunning(false), m_timeoutSec(timeout_sec) {
+    : fd_(-1), m_stopFd(eventfd(0, EFD_CLOEXEC)), dev_(nullptr),
+      m_timeoutSec(timeout_sec) {
     LOG_S(INFO) << "Initializing KeyBinder Module";
     for (const auto &entry :
          std::filesystem::directory_iterator("/dev/input")) {
@@ -42,6 +46,8 @@ KeyBinder::~KeyBinder() {
         libevdev_free(dev_);
     if (fd_ >= 0)
         close(fd_);
+    if (m_stopFd >= 0)
+        close(m_stopFd);
 }
 
 void KeyBinder::setOnGModeKey(Callback cb) { m_onGmodeKey = std::move(cb); }
@@ -50,42 +56,48 @@ void KeyBinder::setOnLightKey(Callback cb) { m_onLightKey = std::move(cb); }
 void KeyBinder::run() {
     if (dev_ == nullptr)
         return;
-    m_isRunning = true;
+    pollfd fds[] = {{.fd = fd_, .events = POLLIN, .revents = 0},
+                    {.fd = m_stopFd, .events = POLLIN, .revents = 0}};
     struct input_event ev;
-    while (m_isRunning) {
-        int rc = libevdev_next_event(dev_, LIBEVDEV_READ_FLAG_NORMAL, &ev);
-        if (rc == 0 && ev.type == EV_MSC) {
-            auto now = std::chrono::steady_clock::now();
-            // NOTE:For EV_MSC, ev.value is the key id
-            // Also MSC key dont support active high and low
-            int code = ev.value;
+    while (true) {
+        // Sleep until a key event arrives or stop() is called.
+        if (poll(fds, 2, -1) < 0) {
+            if (errno == EINTR)
+                continue;
+            LOG_S(ERROR) << "poll failed: " << strerror(errno);
+            break;
+        }
+        if (fds[1].revents != 0)
+            break;
 
-            auto it = m_lastTriggered.find(code);
-            bool should_fire = false;
-            if (it == m_lastTriggered.end() ||
-                std::chrono::duration<double>(now - it->second).count() >=
-                    m_timeoutSec) {
-                should_fire = true;
-                m_lastTriggered[code] = now;
-            }
-
-            if (should_fire) {
-                // LOG_S(INFO) << "Received EV_MSC code: " << code;
-                if (code == 104 && m_onGmodeKey) {
-                    // LOG_S(INFO) << "Triggering G-Mode callback";
-                    m_onGmodeKey();
-                } else if (code == 105 && m_onLightKey) {
-                    // LOG_S(INFO) << "Triggering Light key callback";
-                    m_onLightKey();
-                }
-            }
-        } else if (rc == -EAGAIN) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        } else if (rc < 0) {
+        int rc;
+        while ((rc = libevdev_next_event(dev_, LIBEVDEV_READ_FLAG_NORMAL,
+                                         &ev)) >= 0) {
+            if (rc == LIBEVDEV_READ_STATUS_SUCCESS && ev.type == EV_MSC)
+                m_handleScanCode(ev.value);
+        }
+        if (rc != -EAGAIN) {
             LOG_S(ERROR) << "Error or device removed (rc=" << rc << ")";
             break;
         }
     }
 }
 
-void KeyBinder::stop() { m_isRunning = false; }
+void KeyBinder::m_handleScanCode(int code) {
+    // NOTE:For EV_MSC, ev.value is the key id
+    // Also MSC key dont support active high and low
+    auto now = std::chrono::steady_clock::now();
+    auto it = m_lastTriggered.find(code);
+    if (it != m_lastTriggered.end() &&
+        std::chrono::duration<double>(now - it->second).count() < m_timeoutSec)
+        return;
+    m_lastTriggered[code] = now;
+
+    if (code == 104 && m_onGmodeKey) {
+        m_onGmodeKey();
+    } else if (code == 105 && m_onLightKey) {
+        m_onLightKey();
+    }
+}
+
+void KeyBinder::stop() { eventfd_write(m_stopFd, 1); }

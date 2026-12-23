@@ -1,16 +1,67 @@
 #include <string>
 
+#include <algorithm>
+#include <array>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <iostream>
 #include <loguru.hpp>
+#include <mutex>
 #include <nlohmann/json.hpp>
+#include <sstream>
+#include <unistd.h>
 
 #include "AcpiUtils.h"
 #include "helper.h"
 
 using json = nlohmann::json;
+
+namespace {
+constexpr const char *ACPI_CALL = "/proc/acpi/call";
+// The WMAX methods AWCC uses: thermal information, thermal control, G-Mode.
+constexpr std::array<int, 3> WMAX_METHODS{0x14, 0x15, 0x25};
+// Mode codes such as 0x197 do not fit in a byte.
+constexpr int MAX_ARG = 0xffff;
+
+std::string wmaxCall(const char *prefix, int arg1, int arg2, int arg3,
+                     int arg4) {
+    return std::format("\\_SB.{}.WMAX 0 {:#x} {{{:#x},{:#x},{:#x},0x00}}",
+                       prefix, arg1, arg2, arg3, arg4);
+}
+
+// Needs root. Returns the raw reply, empty on failure.
+std::string callAcpi(const std::string &call) {
+    // acpi_call keeps a single result buffer, so a write and its read must not
+    // interleave between threads (socket requests and the G-Mode key).
+    static std::mutex mutex;
+    const std::lock_guard lock(mutex);
+
+    std::ofstream out(ACPI_CALL);
+    out << call;
+    out.close();
+    if (!out) {
+        LOG_S(ERROR) << "Failed to write " << ACPI_CALL;
+        return {};
+    }
+    std::ifstream in(ACPI_CALL);
+    std::string result;
+    std::getline(in, result, '\0');
+    return result;
+}
+
+int parseAcpiResult(std::string result) {
+    if (!result.empty() && result.back() == '\n')
+        result.pop_back();
+    try {
+        return std::stoul(result, nullptr, result.starts_with("0x") ? 16 : 10);
+    } catch (const std::exception &e) {
+        LOG_S(ERROR) << "Failed to parse ACPI output '" << result
+                     << "': " << e.what();
+        return -1;
+    }
+}
+} // namespace
 
 const char *AcpiUtils::getPrefix() {
     std::ifstream cpuinfo("/proc/cpuinfo");
@@ -204,85 +255,71 @@ AcpiUtils::AcpiUtils(Daemon &daemon, bool testMode)
 // it is just a interface to execute a command
 // '\_SB.AMWW.WMAX 0 {} {{{}, {}, 0x0, 0x00}}'
 int AcpiUtils::executeAcpiCommand(int arg1, int arg2, int arg3, int arg4) {
-    std::array<char, 128> buffer{};
-    [[maybe_unused]] std::string result;
-    std::string command =
-        std::format("pkexec sh -c 'echo \"\\_SB.{}.WMAX 0 {:#x} "
-                    "{{{:#x},{:#x},{:#x},0x00}}\" "
-                    "> /proc/acpi/call && cat /proc/acpi/call'",
-                    m_acpiPrefix, arg1, arg2, arg3, arg4);
+    const std::string call = wmaxCall(m_acpiPrefix, arg1, arg2, arg3, arg4);
 
 #ifndef NDEBUG
-    LOG_S(INFO) << "Executing command: " << command;
+    LOG_S(INFO) << "ACPI call: " << call;
     LOG_S(WARNING) << "In debug mode, not executing command";
     return 0;
 #else
-    if (std::filesystem::exists("/proc/acpi/call")) {
-        if (m_daemon.isDaemonRunning()) {
-            result = m_daemon.executeFromDaemon(command.c_str());
-            if (!result.contains("error")) {
-                if (!result.empty() && result.back() == '\n')
-                    result.pop_back();
-                try {
-                    if (result.empty()) {
-                        LOG_S(ERROR) << "ACPI output is empty";
-                        return -1;
-                    }
-                    if (result.starts_with("0x")) { // starts with 0x
-                        return std::stoul(result, nullptr, 16);
-                    } else {
-                        return std::stoul(result); // decimal
-                    }
-                } catch (const std::exception &e) {
-                    LOG_S(ERROR) << "Failed to parse ACPI output '" << result
-                                 << "': " << e.what();
-                    return -1;
-                }
-
-            } else {
-                LOG_S(ERROR) << "Daemon returned error: " << result;
-                return -1;
-            }
-        } else {
-            LOG_S(INFO) << "Executing command: " << command;
-            FILE *pipe = popen(command.c_str(), "r");
-            if (pipe == nullptr) {
-                LOG_S(ERROR) << "Failed to execute command";
-                return -1;
-            } else {
-                while (fgets(buffer.data(), buffer.size(), pipe) != nullptr) {
-                    result += buffer.data();
-                }
-                int status = pclose(pipe);
-                if (status == 0) {
-                    if (!result.empty() && result.back() == '\n')
-                        result.pop_back();
-                    try {
-                        if (result.empty()) {
-                            LOG_S(ERROR) << "ACPI output is empty";
-                            return -1;
-                        }
-                        if (result.starts_with("0x")) { // starts with 0x
-                            return std::stoul(result, nullptr, 16);
-                        } else {
-                            return std::stoul(result); // decimal
-                        }
-                    } catch (const std::exception &e) {
-                        LOG_S(ERROR) << "Failed to parse ACPI output '"
-                                     << result << "': " << e.what();
-                        return -1;
-                    }
-                } else {
-                    LOG_S(ERROR) << "Command failed with status: " << status;
-                    return -1;
-                }
-            }
-        }
-    } else {
+    if (!std::filesystem::exists(ACPI_CALL)) {
         LOG_S(ERROR) << "ACPI module not found in kernel";
         return -1;
     }
+    if (geteuid() == 0)
+        return parseAcpiResult(callAcpi(call));
+    if (m_daemon.isDaemonRunning())
+        return parseAcpiResult(m_daemon.executeFromDaemon(
+            std::format("acpi {} {} {} {}", arg1, arg2, arg3, arg4)));
+
+    // No daemon: ask polkit. `call` holds only the prefix and numbers.
+    const std::string command =
+        std::format("pkexec sh -c 'echo \"{}\" > {} && cat {}'", call,
+                    ACPI_CALL, ACPI_CALL);
+    LOG_S(INFO) << "Executing command: " << command;
+    FILE *pipe = popen(command.c_str(), "r");
+    if (pipe == nullptr) {
+        LOG_S(ERROR) << "Failed to execute command";
+        return -1;
+    }
+    std::array<char, 128> buffer{};
+    std::string result;
+    while (fgets(buffer.data(), buffer.size(), pipe) != nullptr) {
+        result += buffer.data();
+    }
+    const int status = pclose(pipe);
+    if (status != 0) {
+        LOG_S(ERROR) << "Command failed with status: " << status;
+        return -1;
+    }
+    return parseAcpiResult(result);
 #endif
+}
+
+std::string AcpiUtils::handleRequest(std::string_view request) {
+    std::istringstream in{std::string(request)};
+    std::string verb;
+    in >> verb;
+
+    if (verb == "acpi") {
+        std::array<int, 4> args{};
+        const bool numbers = std::ranges::all_of(args, [&in](int &arg) {
+            return (in >> arg) && arg >= 0 && arg <= MAX_ARG;
+        });
+        if (numbers && (in >> std::ws).eof() &&
+            std::ranges::contains(WMAX_METHODS, args[0])) {
+            return callAcpi(
+                wmaxCall(m_acpiPrefix, args[0], args[1], args[2], args[3]));
+        }
+    } else if (verb == "turbo") {
+        int enable{};
+        if ((in >> enable) && (enable == 0 || enable == 1) &&
+            (in >> std::ws).eof()) {
+            return m_writeTurbo(enable == 1) ? "ok" : "error";
+        }
+    }
+    LOG_S(ERROR) << "Rejected request: " << request;
+    return "Rejected request";
 }
 
 void AcpiUtils::deviceInfo(bool unknownDevice) {
@@ -400,24 +437,22 @@ bool AcpiUtils::getTurboBoost() const {
     return false;
 }
 
-bool AcpiUtils::setTurboBoost(bool enable) {
-    std::string cmd;
-
-    if (isIntel()) {
-        int writeVal = enable ? 0 : 1;
-        cmd = "echo " + std::to_string(writeVal) +
-              " | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo";
-        LOG_S(INFO) << "Setting Turbo Boost (Intel) to: " << writeVal;
-    } else if (isAMD()) {
-        int writeVal = enable ? 1 : 0;
-        cmd = "echo " + std::to_string(writeVal) +
-              " | sudo tee /sys/devices/system/cpu/cpufreq/boost";
-        LOG_S(INFO) << "Setting Turbo Boost (AMD) to: " << writeVal;
-    } else {
+bool AcpiUtils::m_writeTurbo(bool enable) {
+    const bool intel = isIntel();
+    if (!intel && !isAMD())
         return false;
-    }
+    // Intel exposes "turbo off", AMD exposes "boost on".
+    std::ofstream out(intel ? "/sys/devices/system/cpu/intel_pstate/no_turbo"
+                            : "/sys/devices/system/cpu/cpufreq/boost");
+    out << (intel ? !enable : enable);
+    out.close();
+    return out.good();
+}
 
-    // Assume m_daemon.executeFromDaemon(cmd) returns true on success
-    m_daemon.executeFromDaemon(cmd.c_str());
-    return true;
+bool AcpiUtils::setTurboBoost(bool enable) {
+    LOG_S(INFO) << "Setting Turbo Boost to: " << enable;
+    if (geteuid() == 0)
+        return m_writeTurbo(enable);
+    return m_daemon.executeFromDaemon(
+               std::format("turbo {}", enable ? 1 : 0)) == "ok";
 }
