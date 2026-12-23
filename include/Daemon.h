@@ -5,6 +5,7 @@
 #include <functional>
 #include <loguru.hpp>
 #include <string>
+#include <string_view>
 #include <thread>
 
 class Daemon {
@@ -23,7 +24,7 @@ class Daemon {
     void m_onGmodeKey();
     void m_onLightKey();
     std::function<void()> m_onGmodeKeyCallback;
-    static bool m_CommandAllowed(const std::string &cmd);
+    std::function<std::string(std::string_view)> m_requestHandler;
 
   public:
     Daemon(EffectController &effectsController,
@@ -32,9 +33,14 @@ class Daemon {
     void setOnGmodeKeyCallback(std::function<void()> cb) {
         m_onGmodeKeyCallback = std::move(cb);
     }
+    void
+    setRequestHandler(std::function<std::string(std::string_view)> handler) {
+        m_requestHandler = std::move(handler);
+    }
     bool isDaemonRunning();
     void init();
-    std::string executeFromDaemon(const char *command);
+    // Client side: sends a request to the running daemon and returns its reply.
+    std::string executeFromDaemon(const std::string &request);
     void stop();
     [[nodiscard]] bool isServerMode() const { return m_running; }
     // NOTE: This is not needed as handled manually

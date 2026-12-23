@@ -353,6 +353,9 @@ int main(int argc, char *argv[]) {
 
         daemon.setOnGmodeKeyCallback(
             [&awccthermals]() { awccthermals.toggleGmode(); });
+        daemon.setRequestHandler([&acpiUtils](std::string_view request) {
+            return acpiUtils.handleRequest(request);
+        });
         awcc::runDaemonServer(daemon);
 
         if (geteuid() != 0) {

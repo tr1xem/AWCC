@@ -19,9 +19,11 @@ class KeyBinder {
     void stop();
 
   private:
+    void m_handleScanCode(int code);
+
     int fd_;
+    int m_stopFd;
     libevdev *dev_;
-    bool m_isRunning;
     double m_timeoutSec;
     std::unordered_map<int, std::chrono::steady_clock::time_point>
         m_lastTriggered;
