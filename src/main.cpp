@@ -1,6 +1,7 @@
 #include "AcpiUtils.h"
 #include "Daemon.h"
 #include "EffectController.h"
+#include "FanCurve.h"
 #include "LightFX.h"
 #include "Thermals.h"
 #include <Renderui.h>
@@ -10,6 +11,7 @@
 #include <ios>
 #include <iostream>
 #include <loguru.hpp>
+#include <sstream>
 #include <string>
 #include <unistd.h> // for geteuid()
 
@@ -77,7 +79,13 @@ Fan Controls (Run as root):
   cool         (c )        Cool Mode
   manual       (m )        Manual mode
   gt                       Toggle G-Mode (useful for keybinds)
+  sensors                  Show temperatures and fan speeds
 
+Fan Curve (needs awccd):
+  curve                    Show the fan curve
+  curve on|off             Let awccd set the fan boost from the temperatures;
+                           setting a boost by hand turns it off
+  curve cpu|gpu <C:boost>  Set the points, e.g. 60:0 80:40 95:100
 
 Fan Boost Controls (Run as root):
   cb                       Get CPU fan boost
@@ -107,7 +115,8 @@ static inline uint32_t parseHexColor(const std::string &hex) {
 }
 
 static int handleCliCommands(std::span<char *> args, EffectController &effects,
-                             Thermals &thermals, AcpiUtils &acpiUtils) {
+                             Thermals &thermals, AcpiUtils &acpiUtils,
+                             Daemon &daemon) {
     if (args.size() < 2) {
         printHelp();
         return 0;
@@ -216,6 +225,60 @@ static int handleCliCommands(std::span<char *> args, EffectController &effects,
         return 0;
     }
 
+    if (cmd == "sensors") {
+        const Sensors sensors = thermals.readSensors();
+        for (const auto &temp : sensors.temps)
+            std::cout << temp.name << " Temp: " << temp.value << " C\n";
+        for (const auto &fan : sensors.fans)
+            std::cout << fan.name << ": " << fan.value << " RPM\n";
+        if (sensors.temps.empty() && sensors.fans.empty()) {
+            std::cout << "No sensor data. It needs the alienware-wmi driver, "
+                         "or acpi_call with awccd or root.\n";
+            return 1;
+        }
+        return 0;
+    }
+
+    if (cmd == "curve") {
+        if (args.size() == 2) {
+            const Settings settings = Settings::load();
+            std::cout << "Fan curve: " << (settings.curveEnabled ? "on" : "off")
+                      << "\nCPU (C:boost): " << formatCurve(settings.cpuCurve)
+                      << "\nGPU (C:boost): " << formatCurve(settings.gpuCurve)
+                      << "\n";
+            return 0;
+        }
+        std::string request = "curve";
+        for (const char *word : args.subspan(2))
+            request.append(" ").append(word);
+        if (geteuid() == 0) {
+            std::cout
+                << "Run this without sudo: awccd only takes requests from "
+                   "your user.\n";
+            return 1;
+        }
+        const std::string reply = daemon.executeFromDaemon(request);
+        if (reply == "ok") {
+            std::cout << "Done.\n";
+            return 0;
+        }
+        if (reply == "unsaved") {
+            std::cout
+                << "Done, but it could not be saved: see the awccd log.\n";
+            return 1;
+        }
+        if (reply == "unsupported") {
+            std::cout << "No temperature or fan boost can be read here.\n";
+            return 1;
+        }
+        std::cout << (reply == "error"
+                          ? "Not accepted. Use: curve on|off, or curve cpu|gpu "
+                            "with 2 to 8 points such as 60:0 80:40 95:100 "
+                            "(temperatures rising, boost never falling).\n"
+                          : "The fan curve needs a running awccd.\n");
+        return 1;
+    }
+
     // Fan Boost Controls
     if (cmd == "cb") {
         std::cout << "Cpu Boost: " << thermals.getCpuBoost() << "\n";
@@ -321,6 +384,10 @@ int main(int argc, char *argv[]) {
         LOG_S(INFO) << "Initializing Thermals Module";
         Thermals awccthermals(acpiUtils);
 
+        effects.setKeyboardSender([&daemon](const std::string &request) {
+            return daemon.executeFromDaemon(request);
+        });
+
         // TODO: Add check for light mode in gui
         if (daemon.isDaemonRunning()) {
             LOG_S(INFO) << "Rendering UI";
@@ -351,8 +418,49 @@ int main(int argc, char *argv[]) {
         LOG_S(INFO) << "Initializing Thermals Module";
         Thermals awccthermals(acpiUtils);
 
-        daemon.setOnGmodeKeyCallback(
-            [&awccthermals]() { awccthermals.toggleGmode(); });
+        Settings settings = Settings::load();
+        FanCurveControl curve(awccthermals, settings);
+        daemon.setOnGmodeKeyCallback([&awccthermals, &curve]() {
+            curve.changeMode([&awccthermals] { awccthermals.toggleGmode(); });
+        });
+        daemon.setRequestHandler([&](std::string_view request) {
+            if (request.starts_with("curve "))
+                return curve.handleRequest(request.substr(6));
+            if (request.starts_with("kbd ")) {
+                const std::string_view effect = request.substr(4);
+                std::string reply = effects.handleKeyboardRequest(effect);
+                // Brightness is remembered in its own file.
+                if (reply == "ok" && !effect.contains("brightness")) {
+                    settings.keyboard = effect;
+                    settings.save();
+                }
+                return reply;
+            }
+            std::istringstream in{std::string(request)};
+            std::string verb;
+            int method = 0;
+            int operation = 0;
+            in >> verb;
+            // A boost set by hand wins, through either interface.
+            if (verb == "boost" && (in >> method >> operation)) {
+                curve.disable();
+            } else if (verb == "acpi" && (in >> method >> operation)) {
+                if (method == 0x15 && operation == 0x02) {
+                    curve.disable();
+                } else if ((method == 0x15 && operation == 0x01) ||
+                           method == 0x25) {
+                    std::string reply;
+                    curve.changeMode(
+                        [&] { reply = acpiUtils.handleRequest(request); });
+                    return reply;
+                }
+            }
+            return acpiUtils.handleRequest(request);
+        });
+        daemon.setPeriodicTask([&curve]() { return curve.run(); });
+        daemon.setShutdownHandler([&curve]() { curve.release(); });
+        if (!settings.keyboard.empty())
+            effects.handleKeyboardRequest(settings.keyboard);
         awcc::runDaemonServer(daemon);
 
         if (geteuid() != 0) {
@@ -382,7 +490,12 @@ int main(int argc, char *argv[]) {
         LOG_S(INFO) << "Initializing Thermals Module";
         Thermals awccthermals(acpiUtils);
 
-        return awcc::handleCliCommands(args, effects, awccthermals, acpiUtils);
+        effects.setKeyboardSender([&daemon](const std::string &request) {
+            return daemon.executeFromDaemon(request);
+        });
+
+        return awcc::handleCliCommands(args, effects, awccthermals, acpiUtils,
+                                       daemon);
     }
 
     // NOTE:  Stop the daemon from client

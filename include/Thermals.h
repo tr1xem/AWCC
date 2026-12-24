@@ -3,9 +3,26 @@
 #include "database.h"
 #include <string>
 #include <unordered_map>
+#include <vector>
+
+struct SensorReading {
+    std::string name;
+    int value;
+};
+
+struct Sensors {
+    std::vector<SensorReading> temps; // degrees Celsius
+    std::vector<SensorReading> fans;  // RPM
+};
 
 class Thermals {
   private:
+    enum class FanKind : std::uint8_t { Cpu, Gpu };
+    [[nodiscard]] std::vector<int> m_acpiFanIds(FanKind kind) const;
+    void m_setBoost(FanKind kind, int boost);
+    int m_getBoost(FanKind kind);
+    void m_syncPowerProfile(ThermalModes mode);
+    bool m_isAuroraR11{false};
     static ThermalModeSet m_mapToBitset(ThermalModes mode);
     const char *m_thermalModeToName(ThermalModes mode);
 
@@ -29,6 +46,9 @@ class Thermals {
     void setGpuBoost(int boost);
     int getCpuBoost();
     int getGpuBoost();
+    Sensors readSensors();
+    std::vector<SensorReading> readTemps(); // "CPU" and "GPU" among them
+    bool isGmodeActive();
     ThermalModes getCurrentMode();
 
     ThermalModes queryThermalMode();

@@ -3,15 +3,18 @@
 #include "KeyBinder.h"
 #include "LightFX.h"
 #include "helper.h"
+#include <cerrno>
 #include <csignal>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <loguru.hpp>
+#include <poll.h>
 #include <pwd.h>
-#include <regex>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -22,22 +25,24 @@
 #define BUF_SIZE 1024
 
 namespace {
-Daemon *s_instance = nullptr;
-
 constexpr uid_t EXPECTED_UID = 1000;
 
+int s_signalFd = -1;
+
+// Only wakes the server loop. Shutting down from here would join the hotkey
+// thread while the interrupted thread may hold a lock that thread is waiting
+// on.
 void daemon_signal_handler(int /*unused*/) {
-    if (s_instance != nullptr)
-        s_instance->stop();
-    exit(0);
+    const int savedErrno = errno;
+    const std::uint64_t one = 1;
+    [[maybe_unused]] const auto written = write(s_signalFd, &one, sizeof(one));
+    errno = savedErrno;
 }
 } // namespace
 
 Daemon::Daemon(EffectController &effectsController, std::string socket_path)
     : m_running(false), m_server_fd(-1), m_socket_path(std::move(socket_path)),
-      m_effectsController(effectsController) {
-    s_instance = this;
-}
+      m_effectsController(effectsController) {}
 
 // Daemon::~Daemon() { stop(); }
 
@@ -115,7 +120,13 @@ void Daemon::m_onLightKey() {
     }
 }
 
-// TODO: Make it only allow a certain type of commands
+void Daemon::m_shutdown(int status) {
+    if (m_shutdownHandler)
+        m_shutdownHandler();
+    stop();
+    exit(status);
+}
+
 void Daemon::init() {
     if (isDaemonRunning()) {
         LOG_S(ERROR)
@@ -137,15 +148,16 @@ void Daemon::init() {
         m_binder = nullptr;
     }
 
+    s_signalFd = eventfd(0, EFD_CLOEXEC);
+    if (s_signalFd < 0) {
+        LOG_S(ERROR) << "Failed to create eventfd: " << strerror(errno);
+        exit(1);
+    }
     signal(SIGINT, daemon_signal_handler);
     signal(SIGTERM, daemon_signal_handler);
 
-    // std::atexit([]() {
-    //     if (s_instance)
-    //         s_instance->stop();
-    // });
-    //
-    m_server_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    // Close-on-exec: the G-Mode key spawns dbus-send while clients are open.
+    m_server_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (m_server_fd < 0) {
         LOG_S(ERROR) << "Failed to create socket: " << strerror(errno);
         exit(1);
@@ -170,6 +182,8 @@ void Daemon::init() {
     m_running = true;
     LOG_S(INFO) << "Daemon listening on " << m_socket_path;
 
+    pollfd fds[] = {{.fd = m_server_fd, .events = POLLIN, .revents = 0},
+                    {.fd = s_signalFd, .events = POLLIN, .revents = 0}};
     while (m_running) {
         if (m_binder != nullptr && m_binder->isAvailable() &&
             !m_keybinderThread.joinable()) {
@@ -178,7 +192,19 @@ void Daemon::init() {
             break;
         }
 
-        int client_fd = accept(m_server_fd, nullptr, nullptr);
+        const int wait = m_periodicTask ? m_periodicTask() : -1;
+        if (poll(fds, 2, wait) < 0) {
+            if (errno == EINTR)
+                continue;
+            LOG_S(ERROR) << "poll failed: " << strerror(errno);
+            m_shutdown(1);
+        }
+        if (fds[1].revents != 0)
+            m_shutdown(0);
+        if (fds[0].revents == 0)
+            continue;
+
+        int client_fd = accept4(m_server_fd, nullptr, nullptr, SOCK_CLOEXEC);
         if (client_fd < 0) {
             if (errno == EINTR)
                 continue;
@@ -204,6 +230,11 @@ void Daemon::init() {
             continue;
         }
 
+        // A silent client must not stall other requests or shutdown.
+        const timeval timeout{.tv_sec = 1, .tv_usec = 0};
+        setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout,
+                   sizeof(timeout));
+
         std::array<char, BUF_SIZE> buf{};
         int n = read(client_fd, buf.data(), buf.size() - 1);
         if (n > 0) {
@@ -213,93 +244,55 @@ void Daemon::init() {
             cmd.erase(cmd.find_last_not_of(" \n\r\t") + 1);
             if (cmd == "stop") {
                 LOG_S(INFO) << "Received stop command, shutting down daemon.";
-                write(client_fd, "Daemon stopped", 15);
+                send(client_fd, "Daemon stopped", 15, MSG_NOSIGNAL);
                 close(client_fd);
-                stop();  // cleanup
-                exit(0); // kill process
+                m_shutdown(0);
             } else {
-                std::string output = executeFromDaemon(cmd.c_str());
-                write(client_fd, output.c_str(), output.size());
+                LOG_S(INFO) << "Request: " << cmd;
+                std::string output =
+                    m_requestHandler ? m_requestHandler(cmd) : "error";
+                // A client that already hung up must not raise SIGPIPE.
+                send(client_fd, output.c_str(), output.size(), MSG_NOSIGNAL);
             }
         }
         close(client_fd);
     }
 }
-bool Daemon::m_CommandAllowed(const std::string &cmd) {
-    // Allowed command patterns (expand as needed)
-    if (cmd == "stop")
-        return true;
-    static const std::vector<std::regex> allowed_patterns{
-        // pkexec ACPI call
-        std::regex{
-            R"(pkexec sh -c 'echo "\\_SB\..*WMAX 0 0x[0-9a-fA-F]+ \{(?:\s*0x[0-9a-fA-F]+,?)+\s*\}" > /proc/acpi/call && cat /proc/acpi/call')"},
-        // Intel turbo
-        std::regex{
-            R"(echo [01] \| sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo)"},
-        // AMD turbo
-        std::regex{
-            R"(echo [01] \| sudo tee /sys/devices/system/cpu/cpufreq/boost)"}};
-
-    for (const auto &pat : allowed_patterns) {
-        if (std::regex_match(cmd, pat))
-            return true;
+std::string Daemon::executeFromDaemon(const std::string &request) {
+    int sock_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (sock_fd < 0) {
+        LOG_S(ERROR) << "Socket error: " << strerror(errno);
+        return "Socket error";
     }
-    return false;
-}
 
-std::string Daemon::executeFromDaemon(const char *command) {
-    if (m_running) {
-        if (!m_CommandAllowed(command)) {
-            LOG_S(ERROR) << "Rejected command: " << command;
-            return "Rejected command";
-        }
-        LOG_S(INFO) << "Executing command: " << command;
-        FILE *fp = popen(command, "r");
-        std::string result;
-        if (fp == nullptr) {
-            result = "Failed to execute command";
-            LOG_S(ERROR) << result;
-        } else {
-            std::array<char, BUF_SIZE> outbuf{};
-            while (fgets(outbuf.data(), outbuf.size(), fp) != nullptr) {
-                result += outbuf.data();
-            }
-            pclose(fp);
-        }
-        return result;
-    } else {
-        int sock_fd = socket(AF_UNIX, SOCK_STREAM, 0);
-        if (sock_fd < 0) {
-            LOG_S(ERROR) << "Socket error: " << strerror(errno);
-            return "Socket error";
-        }
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strncpy(addr.sun_path, m_socket_path.c_str(), sizeof(addr.sun_path) - 1);
 
-        struct sockaddr_un addr;
-        memset(&addr, 0, sizeof(addr));
-        addr.sun_family = AF_UNIX;
-        strncpy(addr.sun_path, m_socket_path.c_str(),
-                sizeof(addr.sun_path) - 1);
-
-        if (connect(sock_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-            LOG_S(ERROR) << "Connect error: " << strerror(errno);
-            close(sock_fd);
-            return "Connect error";
-        }
-
-        if (write(sock_fd, command, strlen(command)) < 0) {
-            LOG_S(ERROR) << "Write error: " << strerror(errno);
-            close(sock_fd);
-            return "Write error";
-        }
-
-        std::array<char, BUF_SIZE> buf{};
-        std::string output;
-        int n;
-        while ((n = read(sock_fd, buf.data(), buf.size() - 1)) > 0) {
-            buf[n] = '\0';
-            output += buf.data();
-        }
+    if (connect(sock_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        LOG_S(ERROR) << "Connect error: " << strerror(errno);
         close(sock_fd);
-        return output;
+        return "Connect error";
     }
+
+    if (write(sock_fd, request.data(), request.size()) < 0) {
+        LOG_S(ERROR) << "Write error: " << strerror(errno);
+        close(sock_fd);
+        return "Write error";
+    }
+
+    std::array<char, BUF_SIZE> buf{};
+    std::string output;
+    int n;
+    while ((n = read(sock_fd, buf.data(), buf.size() - 1)) > 0) {
+        buf[n] = '\0';
+        output += buf.data();
+    }
+    close(sock_fd);
+    if (output.starts_with("Rejected")) {
+        LOG_S(ERROR) << "awccd rejected the request. After upgrading, restart "
+                        "it and reopen the GUI.";
+    }
+    return output;
 }
