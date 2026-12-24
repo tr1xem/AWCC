@@ -1,17 +1,41 @@
 #include "EffectController.h"
+#include "Keyboard.h"
 #include <algorithm> // for std::min
+#include <format>
 #include <fstream>
 #include <iostream>
 #include <map>
 #include <random>
 #include <string>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <vector>
 using std::mt19937;
 
 EffectController::~EffectController() {
     m_lightfx.deviceClose();
     LOG_S(INFO) << "Effect Controller deinitialized";
+}
+
+void EffectController::m_keyboard(const std::string &request) {
+    if (!Keyboard::isPresent())
+        return;
+    if (geteuid() == 0) {
+        if (!Keyboard::apply(request, getBrightness()))
+            LOG_S(ERROR) << "Keyboard request failed: " << request;
+        return;
+    }
+    const std::string reply =
+        m_sendKeyboard ? m_sendKeyboard("kbd " + request) : "";
+    if (reply == "error") {
+        LOG_S(ERROR) << "awccd could not drive the keyboard; see its log.";
+    } else if (reply != "ok") {
+        LOG_S(ERROR) << "Keyboard lighting needs a running awccd or root.";
+    }
+}
+
+std::string EffectController::handleKeyboardRequest(std::string_view request) {
+    return Keyboard::apply(request, getBrightness()) ? "ok" : "error";
 }
 
 void EffectController::Brightness(uint8_t value) {
@@ -22,8 +46,11 @@ void EffectController::Brightness(uint8_t value) {
     std::ofstream ofs(m_brightnessFile, std::ios::trunc);
     if (ofs.is_open()) {
         ofs << static_cast<int>(value);
+        ofs.close();
         chmod(m_brightnessFile.c_str(), 0666); // set permission
     }
+    // After the file: a keyboard effect applied meanwhile reads the new value.
+    m_keyboard(std::format("brightness {}", value));
     LOG_S(INFO) << "Device Brightness set to: " << static_cast<int>(value)
                 << "%";
 }
@@ -49,6 +76,7 @@ int EffectController::getBrightness() {
 }
 
 void EffectController::StaticColor(uint32_t color) {
+    m_keyboard(std::format("static {:06x}", color & 0xffffff));
     m_lightfx.deviceAcquire();
     m_lightfx.SendAnimationRemove(0x0061);
     m_lightfx.SendAnimationConfigStart(0x0061);
@@ -63,6 +91,7 @@ void EffectController::StaticColor(uint32_t color) {
 }
 
 void EffectController::Breathe(uint32_t color) {
+    m_keyboard(std::format("breathe {:06x}", color & 0xffffff));
     m_lightfx.deviceAcquire();
     m_lightfx.SendAnimationRemove(0x0061);
     m_lightfx.SendAnimationConfigStart(0x0061);
@@ -80,6 +109,9 @@ void EffectController::Breathe(uint32_t color) {
 }
 
 void EffectController::Spectrum(uint16_t duration) {
+    if (Keyboard::isPresent())
+        LOG_S(WARNING) << "The keyboard has no spectrum effect; it is left as "
+                          "it was.";
     m_lightfx.deviceAcquire();
     m_lightfx.SendAnimationRemove(0x0061);
     m_lightfx.SendAnimationConfigStart(0x0061);
@@ -100,6 +132,7 @@ void EffectController::Spectrum(uint16_t duration) {
 }
 
 void EffectController::Wave(uint32_t color) {
+    m_keyboard(std::format("wave {:06x}", color & 0xffffff));
     m_lightfx.deviceAcquire();
     m_lightfx.SendAnimationRemove(0x0061);
     m_lightfx.SendAnimationConfigStart(0x0061);
@@ -120,6 +153,7 @@ void EffectController::Wave(uint32_t color) {
 }
 
 void EffectController::Rainbow(uint16_t duration) {
+    m_keyboard("rainbow 0");
     m_lightfx.deviceAcquire();
     m_lightfx.SendAnimationRemove(0x0061);
     m_lightfx.SendAnimationConfigStart(0x0061);
@@ -151,6 +185,9 @@ void EffectController::Rainbow(uint16_t duration) {
 }
 
 void EffectController::BackAndForth(uint32_t color) {
+    // A single zone falls back to StaticColor, which handles the keyboard.
+    if (m_zoneAll.size() != 1)
+        m_keyboard(std::format("bkf {:06x}", color & 0xffffff));
     m_lightfx.deviceAcquire();
     m_lightfx.SendAnimationRemove(0x0061);
     m_lightfx.SendAnimationConfigStart(0x0061);
@@ -183,6 +220,7 @@ void EffectController::BackAndForth(uint32_t color) {
 }
 
 void EffectController::DefaultBlue() {
+    m_keyboard("static 00ffff");
     m_lightfx.deviceAcquire();
     m_lightfx.SendAnimationRemove(0x0061);
     m_lightfx.SendAnimationConfigStart(0x0061);

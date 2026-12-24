@@ -335,6 +335,10 @@ int main(int argc, char *argv[]) {
         LOG_S(INFO) << "Initializing Thermals Module";
         Thermals awccthermals(acpiUtils);
 
+        effects.setKeyboardSender([&daemon](const std::string &request) {
+            return daemon.executeFromDaemon(request);
+        });
+
         // TODO: Add check for light mode in gui
         if (daemon.isDaemonRunning()) {
             LOG_S(INFO) << "Rendering UI";
@@ -367,9 +371,12 @@ int main(int argc, char *argv[]) {
 
         daemon.setOnGmodeKeyCallback(
             [&awccthermals]() { awccthermals.toggleGmode(); });
-        daemon.setRequestHandler([&acpiUtils](std::string_view request) {
-            return acpiUtils.handleRequest(request);
-        });
+        daemon.setRequestHandler(
+            [&acpiUtils, &effects](std::string_view request) {
+                if (request.starts_with("kbd "))
+                    return effects.handleKeyboardRequest(request.substr(4));
+                return acpiUtils.handleRequest(request);
+            });
         awcc::runDaemonServer(daemon);
 
         if (geteuid() != 0) {
@@ -398,6 +405,10 @@ int main(int argc, char *argv[]) {
 
         LOG_S(INFO) << "Initializing Thermals Module";
         Thermals awccthermals(acpiUtils);
+
+        effects.setKeyboardSender([&daemon](const std::string &request) {
+            return daemon.executeFromDaemon(request);
+        });
 
         return awcc::handleCliCommands(args, effects, awccthermals, acpiUtils);
     }

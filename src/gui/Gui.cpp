@@ -365,7 +365,7 @@ void Gui::App(int h, int w, Thermals &thermals, AcpiUtils &acpiUtils,
               ImFont &smallFont, ImFont &fontbold, int &brightness,
               EffectController &effects, bool &turbo) {
 
-    static int kblastval = 50;
+    static int kblastval = brightness;
     static float kbtimer = 0.0F;
     static int cpulastVal = cpuBoost; // opening the window must not write
     static float cputimer = 0.0F;
