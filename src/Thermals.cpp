@@ -6,6 +6,7 @@
 #include <bitset>
 #include <cstring>
 #include <format>
+#include <fstream>
 #include <iostream>
 #include <loguru.hpp>
 #include <vector>
@@ -209,37 +210,66 @@ void Thermals::setGpuBoost(int boost) {
     LOG_S(INFO) << "Set GPU Boost to: " << boost << "%";
 }
 
-Sensors Thermals::readSensors() {
-    Sensors sensors;
+// Leaves m_currentMode alone: the G-Mode key changes it on another thread.
+bool Thermals::isGmodeActive() {
+    if (m_acpiUtils.canCallUnprompted()) {
+        // Any code the firmware gives settles it, mapped or not.
+        if (const int code = m_acpiUtils.executeAcpiCommand(0x14, 0x0b, 0x00);
+            code >= 0) {
+            const auto mode = m_getCodeToMode.find(code);
+            return mode != m_getCodeToMode.end() &&
+                   mode->second == ThermalModes::Gmode;
+        }
+    }
+    // Without its answer, take the driver's "performance", which is how it
+    // switches G-Mode on.
+    std::string profile;
+    std::ifstream("/sys/firmware/acpi/platform_profile") >> profile;
+    return profile == "performance";
+}
+
+// Both readers use the kernel driver, and ask the firmware without it. They are
+// polled, so they must never ask for a password. -1 means not present.
+std::vector<SensorReading> Thermals::readTemps() {
+    std::vector<SensorReading> temps;
     if (const auto device = Hwmon::find()) {
         for (const auto &temp : Hwmon::channels(*device, "temp")) {
             if (const auto value =
                     Hwmon::read(*device, "temp", temp.index, "input"))
-                sensors.temps.push_back({temp.label, *value / 1000});
+                temps.push_back({temp.label, *value / 1000});
         }
+        if (!temps.empty())
+            return temps;
+    }
+    if (!m_acpiUtils.canCallUnprompted())
+        return temps;
+    for (const auto &[name, id] : {std::pair{"CPU", CPU_TEMP_SENSOR},
+                                   std::pair{"GPU", GPU_TEMP_SENSOR}}) {
+        if (const int value = m_acpiUtils.executeAcpiCommand(0x14, 0x04, id);
+            value >= 0)
+            temps.push_back({name, value});
+    }
+    return temps;
+}
+
+Sensors Thermals::readSensors() {
+    Sensors sensors;
+    sensors.temps = readTemps();
+    if (const auto device = Hwmon::find()) {
         for (const auto &fan : Hwmon::channels(*device, "fan")) {
             if (const auto value =
                     Hwmon::read(*device, "fan", fan.index, "input"))
                 sensors.fans.push_back({fan.label, *value});
         }
-        if (!sensors.temps.empty() || !sensors.fans.empty())
+        if (!sensors.fans.empty())
             return sensors;
     }
-
-    // Without the kernel driver, ask the firmware. This is polled by the GUI,
-    // so it must never ask for a password. -1 means not present.
     if (!m_acpiUtils.canCallUnprompted())
         return sensors;
-    const auto query = [this](int operation, int id) {
-        return m_acpiUtils.executeAcpiCommand(0x14, operation, id);
-    };
-    if (const int cpu = query(0x04, CPU_TEMP_SENSOR); cpu >= 0)
-        sensors.temps.push_back({"CPU", cpu});
-    if (const int gpu = query(0x04, GPU_TEMP_SENSOR); gpu >= 0)
-        sensors.temps.push_back({"GPU", gpu});
     for (const FanKind kind : {FanKind::Cpu, FanKind::Gpu}) {
         for (const int id : m_acpiFanIds(kind)) {
-            if (const int rpm = query(0x05, id); rpm >= 0)
+            if (const int rpm = m_acpiUtils.executeAcpiCommand(0x14, 0x05, id);
+                rpm >= 0)
                 sensors.fans.push_back(
                     {kind == FanKind::Cpu ? "CPU Fan" : "GPU Fan", rpm});
         }

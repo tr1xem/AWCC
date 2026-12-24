@@ -120,6 +120,13 @@ void Daemon::m_onLightKey() {
     }
 }
 
+void Daemon::m_shutdown(int status) {
+    if (m_shutdownHandler)
+        m_shutdownHandler();
+    stop();
+    exit(status);
+}
+
 void Daemon::init() {
     if (isDaemonRunning()) {
         LOG_S(ERROR)
@@ -185,17 +192,17 @@ void Daemon::init() {
             break;
         }
 
-        if (poll(fds, 2, -1) < 0) {
+        const int wait = m_periodicTask ? m_periodicTask() : -1;
+        if (poll(fds, 2, wait) < 0) {
             if (errno == EINTR)
                 continue;
             LOG_S(ERROR) << "poll failed: " << strerror(errno);
-            stop();
-            exit(1);
+            m_shutdown(1);
         }
-        if (fds[1].revents != 0) {
-            stop();
-            exit(0);
-        }
+        if (fds[1].revents != 0)
+            m_shutdown(0);
+        if (fds[0].revents == 0)
+            continue;
 
         int client_fd = accept4(m_server_fd, nullptr, nullptr, SOCK_CLOEXEC);
         if (client_fd < 0) {
@@ -237,10 +244,9 @@ void Daemon::init() {
             cmd.erase(cmd.find_last_not_of(" \n\r\t") + 1);
             if (cmd == "stop") {
                 LOG_S(INFO) << "Received stop command, shutting down daemon.";
-                write(client_fd, "Daemon stopped", 15);
+                send(client_fd, "Daemon stopped", 15, MSG_NOSIGNAL);
                 close(client_fd);
-                stop();  // cleanup
-                exit(0); // kill process
+                m_shutdown(0);
             } else {
                 LOG_S(INFO) << "Request: " << cmd;
                 std::string output =

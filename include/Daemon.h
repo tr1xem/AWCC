@@ -25,6 +25,9 @@ class Daemon {
     void m_onLightKey();
     std::function<void()> m_onGmodeKeyCallback;
     std::function<std::string(std::string_view)> m_requestHandler;
+    std::function<int()> m_periodicTask;
+    std::function<void()> m_shutdownHandler;
+    [[noreturn]] void m_shutdown(int status);
 
   public:
     Daemon(EffectController &effectsController,
@@ -36,6 +39,15 @@ class Daemon {
     void
     setRequestHandler(std::function<std::string(std::string_view)> handler) {
         m_requestHandler = std::move(handler);
+    }
+    // Runs on the server thread. Does whatever is due and returns the
+    // milliseconds until it wants to run again, -1 for not at all.
+    void setPeriodicTask(std::function<int()> task) {
+        m_periodicTask = std::move(task);
+    }
+    // Runs once before the daemon exits.
+    void setShutdownHandler(std::function<void()> handler) {
+        m_shutdownHandler = std::move(handler);
     }
     bool isDaemonRunning();
     void init();

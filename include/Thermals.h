@@ -47,6 +47,8 @@ class Thermals {
     int getCpuBoost();
     int getGpuBoost();
     Sensors readSensors();
+    std::vector<SensorReading> readTemps(); // "CPU" and "GPU" among them
+    bool isGmodeActive();
     ThermalModes getCurrentMode();
 
     ThermalModes queryThermalMode();
