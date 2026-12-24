@@ -1,5 +1,4 @@
 #pragma once
-#include <chrono>
 #include <functional>
 #include <libevdev/libevdev.h>
 #include <string>
@@ -19,14 +18,13 @@ class KeyBinder {
     void stop();
 
   private:
-    void m_handleScanCode(int code);
+    void m_handleScanCode(int code, double time);
 
     int fd_;
     int m_stopFd;
     libevdev *dev_;
     double m_timeoutSec;
-    std::unordered_map<int, std::chrono::steady_clock::time_point>
-        m_lastTriggered;
+    std::unordered_map<int, double> m_lastTriggered; // event time in seconds
     Callback m_onGmodeKey;
     Callback m_onLightKey;
 };

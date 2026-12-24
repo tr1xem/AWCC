@@ -19,6 +19,7 @@ class AcpiUtils {
     static bool isIntel();
     static bool isAMD();
     static bool m_writeTurbo(bool enable);
+    static bool m_writeKernelBoost(int fan, int value);
     bool m_testMode{false};
     Daemon &m_daemon;
 
@@ -30,6 +31,11 @@ class AcpiUtils {
     // Daemon side: validates one client request, performs it, returns the
     // reply.
     std::string handleRequest(std::string_view request);
+    // Sets the boost of one alienware-wmi hwmon fan, through the daemon unless
+    // running as root.
+    bool setKernelBoost(int fan, int value);
+    // Whether ACPI calls work without a polkit password prompt.
+    [[nodiscard]] bool canCallUnprompted() const;
     [[nodiscard]] bool hasFeature(FeatureSet f) const;
 
     [[nodiscard]] bool hasThermalMode(ThermalModeSet m) const;

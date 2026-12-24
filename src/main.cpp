@@ -77,7 +77,7 @@ Fan Controls (Run as root):
   cool         (c )        Cool Mode
   manual       (m )        Manual mode
   gt                       Toggle G-Mode (useful for keybinds)
-
+  sensors                  Show temperatures and fan speeds
 
 Fan Boost Controls (Run as root):
   cb                       Get CPU fan boost
@@ -213,6 +213,20 @@ static int handleCliCommands(std::span<char *> args, EffectController &effects,
     if (cmd == "manual" || cmd == "m") {
         thermals.setThermalMode(ThermalModes::Manual);
         std::cout << "Set fan to manual mode." << "\n";
+        return 0;
+    }
+
+    if (cmd == "sensors") {
+        const Sensors sensors = thermals.readSensors();
+        for (const auto &temp : sensors.temps)
+            std::cout << temp.name << " Temp: " << temp.value << " C\n";
+        for (const auto &fan : sensors.fans)
+            std::cout << fan.name << ": " << fan.value << " RPM\n";
+        if (sensors.temps.empty() && sensors.fans.empty()) {
+            std::cout << "No sensor data. It needs the alienware-wmi driver, "
+                         "or acpi_call with awccd or root.\n";
+            return 1;
+        }
         return 0;
     }
 

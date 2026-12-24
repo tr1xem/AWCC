@@ -149,7 +149,8 @@ void Daemon::init() {
     signal(SIGINT, daemon_signal_handler);
     signal(SIGTERM, daemon_signal_handler);
 
-    m_server_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    // Close-on-exec: the G-Mode key spawns dbus-send while clients are open.
+    m_server_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (m_server_fd < 0) {
         LOG_S(ERROR) << "Failed to create socket: " << strerror(errno);
         exit(1);
@@ -196,7 +197,7 @@ void Daemon::init() {
             exit(0);
         }
 
-        int client_fd = accept(m_server_fd, nullptr, nullptr);
+        int client_fd = accept4(m_server_fd, nullptr, nullptr, SOCK_CLOEXEC);
         if (client_fd < 0) {
             if (errno == EINTR)
                 continue;

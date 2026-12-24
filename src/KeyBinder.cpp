@@ -15,7 +15,8 @@ KeyBinder::KeyBinder(const std::string &target_device_name, double timeout_sec)
     for (const auto &entry :
          std::filesystem::directory_iterator("/dev/input")) {
         if (entry.path().string().find("event") != std::string::npos) {
-            int fd = open(entry.path().c_str(), O_RDONLY | O_NONBLOCK);
+            int fd =
+                open(entry.path().c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
             if (fd < 0) {
                 LOG_S(WARNING) << "Failed to open " << entry.path();
                 continue;
@@ -74,7 +75,9 @@ void KeyBinder::run() {
         while ((rc = libevdev_next_event(dev_, LIBEVDEV_READ_FLAG_NORMAL,
                                          &ev)) >= 0) {
             if (rc == LIBEVDEV_READ_STATUS_SUCCESS && ev.type == EV_MSC)
-                m_handleScanCode(ev.value);
+                m_handleScanCode(
+                    ev.value, static_cast<double>(ev.time.tv_sec) +
+                                  static_cast<double>(ev.time.tv_usec) / 1e6);
         }
         if (rc != -EAGAIN) {
             LOG_S(ERROR) << "Error or device removed (rc=" << rc << ")";
@@ -83,15 +86,15 @@ void KeyBinder::run() {
     }
 }
 
-void KeyBinder::m_handleScanCode(int code) {
+void KeyBinder::m_handleScanCode(int code, double time) {
     // NOTE:For EV_MSC, ev.value is the key id
     // Also MSC key dont support active high and low
-    auto now = std::chrono::steady_clock::now();
+    // Debounce on when the key was pressed: the release is queued while a slow
+    // callback runs and must not count as a second press.
     auto it = m_lastTriggered.find(code);
-    if (it != m_lastTriggered.end() &&
-        std::chrono::duration<double>(now - it->second).count() < m_timeoutSec)
+    if (it != m_lastTriggered.end() && time - it->second < m_timeoutSec)
         return;
-    m_lastTriggered[code] = now;
+    m_lastTriggered[code] = time;
 
     if (code == 104 && m_onGmodeKey) {
         m_onGmodeKey();

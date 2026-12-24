@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "AcpiUtils.h"
+#include "Hwmon.h"
 #include "helper.h"
 
 using json = nlohmann::json;
@@ -311,6 +312,12 @@ std::string AcpiUtils::handleRequest(std::string_view request) {
             return callAcpi(
                 wmaxCall(m_acpiPrefix, args[0], args[1], args[2], args[3]));
         }
+    } else if (verb == "boost") {
+        int fan{};
+        int value{};
+        if ((in >> fan >> value) && (in >> std::ws).eof()) {
+            return m_writeKernelBoost(fan, value) ? "ok" : "error";
+        }
     } else if (verb == "turbo") {
         int enable{};
         if ((in >> enable) && (enable == 0 || enable == 1) &&
@@ -435,6 +442,35 @@ bool AcpiUtils::getTurboBoost() const {
     }
     // Unknown/unsupported: treat as off
     return false;
+}
+
+bool AcpiUtils::m_writeKernelBoost(int fan, int value) {
+    const auto device = Hwmon::find();
+    // The driver takes a byte and only numbers the fans it has.
+    if (!device || value < 0 || value > 255 ||
+        !std::ranges::contains(Hwmon::channels(*device, "fan"), fan,
+                               &Hwmon::Channel::index))
+        return false;
+    return Hwmon::writeBoost(*device, fan, value);
+}
+
+bool AcpiUtils::canCallUnprompted() const {
+    return std::filesystem::exists(ACPI_CALL) &&
+           (geteuid() == 0 || m_daemon.isDaemonRunning());
+}
+
+bool AcpiUtils::setKernelBoost(int fan, int value) {
+#ifndef NDEBUG
+    LOG_S(INFO) << "Fan " << fan << " boost: " << value;
+    LOG_S(WARNING) << "In debug mode, not executing command";
+    return true;
+#else
+    if (geteuid() == 0)
+        return m_writeKernelBoost(fan, value);
+    return m_daemon.isDaemonRunning() &&
+           m_daemon.executeFromDaemon(std::format("boost {} {}", fan, value)) ==
+               "ok";
+#endif
 }
 
 bool AcpiUtils::m_writeTurbo(bool enable) {
