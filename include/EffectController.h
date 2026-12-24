@@ -2,7 +2,9 @@
 #include "LightFX.h"
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <loguru.hpp>
+#include <string>
 #include <vector>
 
 class EffectController {
@@ -30,7 +32,17 @@ class EffectController {
     void ScanZones();
     int getBrightness();
 
+    // How a process without root reaches the keyboard: a request to awccd.
+    void
+    setKeyboardSender(std::function<std::string(const std::string &)> sender) {
+        m_sendKeyboard = std::move(sender);
+    }
+    // Daemon side: carries out one keyboard request, returns the reply.
+    std::string handleKeyboardRequest(std::string_view request);
+
   private:
+    void m_keyboard(const std::string &request);
+    std::function<std::string(const std::string &)> m_sendKeyboard;
     LightFX &m_lightfx;
     std::string m_brightnessFile = "/etc/awcc/brightness";
     static constexpr uint8_t m_actionColor = 0x00;

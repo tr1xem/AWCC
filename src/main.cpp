@@ -77,7 +77,7 @@ Fan Controls (Run as root):
   cool         (c )        Cool Mode
   manual       (m )        Manual mode
   gt                       Toggle G-Mode (useful for keybinds)
-
+  sensors                  Show temperatures and fan speeds
 
 Fan Boost Controls (Run as root):
   cb                       Get CPU fan boost
@@ -216,6 +216,20 @@ static int handleCliCommands(std::span<char *> args, EffectController &effects,
         return 0;
     }
 
+    if (cmd == "sensors") {
+        const Sensors sensors = thermals.readSensors();
+        for (const auto &temp : sensors.temps)
+            std::cout << temp.name << " Temp: " << temp.value << " C\n";
+        for (const auto &fan : sensors.fans)
+            std::cout << fan.name << ": " << fan.value << " RPM\n";
+        if (sensors.temps.empty() && sensors.fans.empty()) {
+            std::cout << "No sensor data. It needs the alienware-wmi driver, "
+                         "or acpi_call with awccd or root.\n";
+            return 1;
+        }
+        return 0;
+    }
+
     // Fan Boost Controls
     if (cmd == "cb") {
         std::cout << "Cpu Boost: " << thermals.getCpuBoost() << "\n";
@@ -321,6 +335,10 @@ int main(int argc, char *argv[]) {
         LOG_S(INFO) << "Initializing Thermals Module";
         Thermals awccthermals(acpiUtils);
 
+        effects.setKeyboardSender([&daemon](const std::string &request) {
+            return daemon.executeFromDaemon(request);
+        });
+
         // TODO: Add check for light mode in gui
         if (daemon.isDaemonRunning()) {
             LOG_S(INFO) << "Rendering UI";
@@ -353,6 +371,12 @@ int main(int argc, char *argv[]) {
 
         daemon.setOnGmodeKeyCallback(
             [&awccthermals]() { awccthermals.toggleGmode(); });
+        daemon.setRequestHandler(
+            [&acpiUtils, &effects](std::string_view request) {
+                if (request.starts_with("kbd "))
+                    return effects.handleKeyboardRequest(request.substr(4));
+                return acpiUtils.handleRequest(request);
+            });
         awcc::runDaemonServer(daemon);
 
         if (geteuid() != 0) {
@@ -381,6 +405,10 @@ int main(int argc, char *argv[]) {
 
         LOG_S(INFO) << "Initializing Thermals Module";
         Thermals awccthermals(acpiUtils);
+
+        effects.setKeyboardSender([&daemon](const std::string &request) {
+            return daemon.executeFromDaemon(request);
+        });
 
         return awcc::handleCliCommands(args, effects, awccthermals, acpiUtils);
     }
