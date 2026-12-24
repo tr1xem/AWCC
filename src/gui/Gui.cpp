@@ -138,7 +138,7 @@ void Gui::SetupImGuiStyle() {
         0.9372549057006836F, 0.9372549057006836F, 0.9372549057006836F, 1.0F);
     style.Colors[ImGuiCol_DragDropTarget] =
         ImVec4(0.4980392158031464F, 0.5137255191802979F, 1.0F, 1.0F);
-    style.Colors[ImGuiCol_NavHighlight] =
+    style.Colors[ImGuiCol_NavCursor] =
         ImVec4(0.2666666805744171F, 0.2901960909366608F, 1.0F, 1.0F);
     style.Colors[ImGuiCol_NavWindowingHighlight] =
         ImVec4(0.4980392158031464F, 0.5137255191802979F, 1.0F, 1.0F);
@@ -367,9 +367,9 @@ void Gui::App(int h, int w, Thermals &thermals, AcpiUtils &acpiUtils,
 
     static int kblastval = 50;
     static float kbtimer = 0.0F;
-    static int cpulastVal = 50;
+    static int cpulastVal = cpuBoost; // opening the window must not write
     static float cputimer = 0.0F;
-    static int gpulastVal = 50;
+    static int gpulastVal = gpuBoost;
     static float gputimer = 0.0F;
     constexpr float debounceSeconds = 0.5F; // 300 ms
 
@@ -466,6 +466,28 @@ void Gui::App(int h, int w, Thermals &thermals, AcpiUtils &acpiUtils,
         if (gpuBoost != gpulastVal && gputimer > debounceSeconds) {
             gpulastVal = gpuBoost;
             thermals.setGpuBoost(gpuBoost);
+        }
+
+        // NOTE:: SENSORS
+        static Sensors sensors;
+        static float sensorAge = 2.0F; // read on the first frame
+        sensorAge += ImGui::GetIO().DeltaTime;
+        if (sensorAge >= 2.0F) {
+            sensorAge = 0.0F;
+            sensors = thermals.readSensors();
+        }
+        ImGui::Dummy(ImVec2(0, 5));
+        for (const auto &temp : sensors.temps) {
+            ImGui::Text("%s %d\u00B0C", temp.name.c_str(), temp.value);
+            ImGui::SameLine(0.0F, 20.0F);
+        }
+        ImGui::NewLine();
+        for (std::size_t i = 0; i < sensors.fans.size(); ++i) {
+            const auto &fan = sensors.fans[i];
+            ImGui::Text("%s %d RPM", fan.name.c_str(), fan.value);
+            // Two fans to a line.
+            if (i % 2 == 0 && i + 1 < sensors.fans.size())
+                ImGui::SameLine(ImGui::GetWindowWidth() / 2.0F);
         }
 
         // NOTE : KB LIGHTING
