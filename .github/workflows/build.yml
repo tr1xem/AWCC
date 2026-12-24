@@ -12,7 +12,8 @@ jobs:
             - name: Set CMake project version to release
               run: |
                   VERSION="${GITHUB_REF_NAME#v}"
-                  sed -i 's/project(awcc LANGUAGES CXX VERSION .*)/project(awcc LANGUAGES CXX VERSION '"$VERSION"')/' CMakeLists.txt
+                  sed -i 's/^  VERSION .*)$/  VERSION '"$VERSION"')/' CMakeLists.txt
+                  grep -qx "  VERSION $VERSION)" CMakeLists.txt
 
             - name: Install dependencies
               run: |

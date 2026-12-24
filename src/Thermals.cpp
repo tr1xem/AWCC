@@ -1,20 +1,30 @@
 #include "Thermals.h"
+#include "Hwmon.h"
 #include "database.h"
 #include "helper.h"
+#include <algorithm>
 #include <bitset>
 #include <cstring>
 #include <format>
+#include <fstream>
 #include <iostream>
 #include <loguru.hpp>
 #include <vector>
 
 using std::strcmp;
 
+namespace {
+// Temperature sensor IDs of the ACPI interface.
+constexpr int CPU_TEMP_SENSOR = 0x01;
+constexpr int GPU_TEMP_SENSOR = 0x06;
+} // namespace
+
 Thermals::~Thermals() { LOG_S(INFO) << "Thermals Module deinitialized"; }
 Thermals::Thermals(AcpiUtils &acpiUtils) : m_acpiUtils(acpiUtils) {
+    m_isAuroraR11 =
+        strcmp(Helper::getDeviceName(), "Alienware Aurora R11") == 0;
     initializeThermalModes();
     patchModes(Helper::getDeviceName());
-    m_currentMode = queryThermalMode();
     LOG_S(INFO) << "Thermals Module initialized";
 }
 
@@ -23,30 +33,49 @@ void Thermals::setThermalMode(ThermalModes mode) {
         LOG_S(ERROR) << m_thermalModeToName(mode)
                      << " mode not supported by device, aborting";
         return;
-    } else {
-
-        // NOTE: GMODE handle
-        if (mode == ThermalModes::Gmode &&
-            m_currentMode != ThermalModes::Gmode) {
-            m_acpiUtils.executeAcpiCommand(0x25, 0x01);
-        }
-
-        if (m_currentMode == ThermalModes::Gmode) {
-            m_acpiUtils.executeAcpiCommand(0x25, 0x00);
-        }
-
-        if (mode == m_currentMode) {
-            LOG_S(WARNING) << "Current thermal mode is already set to: "
-                           << m_thermalModeToName(mode);
-            return;
-        } else {
-            LOG_S(INFO) << "Setting thermal mode to: "
-                        << m_thermalModeToName(mode);
-            m_acpiUtils.executeAcpiCommand(
-                0x15, 0x01, static_cast<int>(m_modeToSetCode[mode]));
-            m_currentMode = mode;
-        }
     }
+
+    // The G-Mode key and other clients change the mode behind our back.
+    m_currentMode = queryThermalMode();
+    if (mode == m_currentMode) {
+        LOG_S(WARNING) << "Current thermal mode is already set to: "
+                       << m_thermalModeToName(mode);
+        return;
+    }
+
+    // NOTE: GMODE handle
+    if (mode == ThermalModes::Gmode) {
+        m_acpiUtils.executeAcpiCommand(0x25, 0x01);
+    } else if (m_currentMode == ThermalModes::Gmode) {
+        m_acpiUtils.executeAcpiCommand(0x25, 0x00);
+    }
+
+    LOG_S(INFO) << "Setting thermal mode to: " << m_thermalModeToName(mode);
+    m_acpiUtils.executeAcpiCommand(0x15, 0x01,
+                                   static_cast<int>(m_modeToSetCode[mode]));
+    m_currentMode = mode;
+    m_syncPowerProfile(mode);
+}
+
+void Thermals::m_syncPowerProfile(ThermalModes mode) {
+    // Setting the profile makes the service write its own platform profile, so
+    // the requested mode is set again afterwards. Skip both if that second call
+    // would ask for a password.
+    if (!m_acpiUtils.canCallUnprompted())
+        return;
+
+    // Modes without an equivalent count as balanced, so that an earlier
+    // power-saver or performance profile does not stay in force. "performance"
+    // would switch G-Mode on in the kernel.
+    const char *profile = "balanced";
+    if (mode == ThermalModes::Quiet || mode == ThermalModes::BatterySaver)
+        profile = "power-saver";
+    else if (mode == ThermalModes::Gmode)
+        profile = "performance";
+
+    if (Helper::setPowerProfile(profile))
+        m_acpiUtils.executeAcpiCommand(0x15, 0x01,
+                                       static_cast<int>(m_modeToSetCode[mode]));
 }
 
 bool Thermals::supportsThemeralMode(ThermalModes mode) {
@@ -115,25 +144,137 @@ void Thermals::toggleGmode() {
     }
 }
 
-int Thermals::getCpuBoost() {
-    return m_acpiUtils.executeAcpiCommand(0x14, 0x0c, 0x32);
+std::vector<int> Thermals::m_acpiFanIds(FanKind kind) const {
+    if (kind == FanKind::Cpu)
+        return {0x32, 0x3b};
+    // The Aurora R11 has its GPU fans at 0x36 and 0x3a.
+    if (m_isAuroraR11)
+        return {0x36, 0x3a};
+    return {0x33, 0x3c};
 }
-int Thermals::getGpuBoost() {
-    return m_acpiUtils.executeAcpiCommand(0x14, 0x0c, 0x33);
+
+void Thermals::m_setBoost(FanKind kind, int boost) {
+    boost = std::clamp(boost, 0, 255);
+    const char *label = kind == FanKind::Cpu ? "CPU Fan" : "GPU Fan";
+
+    // The driver does not label the R11's GPU fans as such.
+    size_t kernelFans = 0;
+    if (const auto device = Hwmon::find(); device && !m_isAuroraR11) {
+        bool written = true;
+        for (const auto &fan : Hwmon::channels(*device, "fan")) {
+            if (fan.label != label)
+                continue;
+            ++kernelFans;
+            written = m_acpiUtils.setKernelBoost(fan.index, boost) && written;
+        }
+        if (kernelFans > 0 && written)
+            return;
+    }
+
+    const std::vector<int> ids = m_acpiFanIds(kind);
+    for (size_t i = 0; i < ids.size(); ++i) {
+        // Not every model has a second fan: go by the driver's count, or ask.
+        const bool present =
+            i == 0 || (m_isAuroraR11 && kind == FanKind::Gpu) ||
+            (kernelFans > 0
+                 ? i < kernelFans
+                 : m_acpiUtils.executeAcpiCommand(0x14, 0x0c, ids[i]) >= 0);
+        if (present)
+            m_acpiUtils.executeAcpiCommand(0x15, 0x02, ids[i], boost);
+    }
 }
+
+int Thermals::m_getBoost(FanKind kind) {
+    const char *label = kind == FanKind::Cpu ? "CPU Fan" : "GPU Fan";
+    if (const auto device = Hwmon::find(); device && !m_isAuroraR11) {
+        for (const auto &fan : Hwmon::channels(*device, "fan")) {
+            if (fan.label != label)
+                continue;
+            if (const auto boost =
+                    Hwmon::read(*device, "fan", fan.index, "boost"))
+                return *boost;
+        }
+    }
+    return m_acpiUtils.executeAcpiCommand(0x14, 0x0c, m_acpiFanIds(kind)[0]);
+}
+
+int Thermals::getCpuBoost() { return m_getBoost(FanKind::Cpu); }
+int Thermals::getGpuBoost() { return m_getBoost(FanKind::Gpu); }
+
 void Thermals::setCpuBoost(int boost) {
-    m_acpiUtils.executeAcpiCommand(0x15, 0x02, 0x32, boost);
+    m_setBoost(FanKind::Cpu, boost);
     LOG_S(INFO) << "Set CPU Boost to: " << boost << "%";
 }
 void Thermals::setGpuBoost(int boost) {
-    if (strcmp(Helper::getDeviceName(), "Alienware Aurora R11") == 0) {
-        // FIXME: Hacky fix for Aurora R11 as it have fans at 0x36 and 0x3a
-        m_acpiUtils.executeAcpiCommand(0x15, 0x02, 0x36, boost);
-        m_acpiUtils.executeAcpiCommand(0x15, 0x02, 0x3a, boost);
-    } else {
-        m_acpiUtils.executeAcpiCommand(0x15, 0x02, 0x33, boost);
-    }
+    m_setBoost(FanKind::Gpu, boost);
     LOG_S(INFO) << "Set GPU Boost to: " << boost << "%";
+}
+
+// Leaves m_currentMode alone: the G-Mode key changes it on another thread.
+bool Thermals::isGmodeActive() {
+    if (m_acpiUtils.canCallUnprompted()) {
+        // Any code the firmware gives settles it, mapped or not.
+        if (const int code = m_acpiUtils.executeAcpiCommand(0x14, 0x0b, 0x00);
+            code >= 0) {
+            const auto mode = m_getCodeToMode.find(code);
+            return mode != m_getCodeToMode.end() &&
+                   mode->second == ThermalModes::Gmode;
+        }
+    }
+    // Without its answer, take the driver's "performance", which is how it
+    // switches G-Mode on.
+    std::string profile;
+    std::ifstream("/sys/firmware/acpi/platform_profile") >> profile;
+    return profile == "performance";
+}
+
+// Both readers use the kernel driver, and ask the firmware without it. They are
+// polled, so they must never ask for a password. -1 means not present.
+std::vector<SensorReading> Thermals::readTemps() {
+    std::vector<SensorReading> temps;
+    if (const auto device = Hwmon::find()) {
+        for (const auto &temp : Hwmon::channels(*device, "temp")) {
+            if (const auto value =
+                    Hwmon::read(*device, "temp", temp.index, "input"))
+                temps.push_back({temp.label, *value / 1000});
+        }
+        if (!temps.empty())
+            return temps;
+    }
+    if (!m_acpiUtils.canCallUnprompted())
+        return temps;
+    for (const auto &[name, id] : {std::pair{"CPU", CPU_TEMP_SENSOR},
+                                   std::pair{"GPU", GPU_TEMP_SENSOR}}) {
+        if (const int value = m_acpiUtils.executeAcpiCommand(0x14, 0x04, id);
+            value >= 0)
+            temps.push_back({name, value});
+    }
+    return temps;
+}
+
+Sensors Thermals::readSensors() {
+    Sensors sensors;
+    sensors.temps = readTemps();
+    if (const auto device = Hwmon::find()) {
+        for (const auto &fan : Hwmon::channels(*device, "fan")) {
+            if (const auto value =
+                    Hwmon::read(*device, "fan", fan.index, "input"))
+                sensors.fans.push_back({fan.label, *value});
+        }
+        if (!sensors.fans.empty())
+            return sensors;
+    }
+    if (!m_acpiUtils.canCallUnprompted())
+        return sensors;
+    for (const FanKind kind : {FanKind::Cpu, FanKind::Gpu}) {
+        for (const int id : m_acpiFanIds(kind)) {
+            if (const int rpm = m_acpiUtils.executeAcpiCommand(0x14, 0x05, id);
+                rpm >= 0)
+                sensors.fans.push_back(
+                    {kind == FanKind::Cpu ? "CPU Fan" : "GPU Fan", rpm});
+        }
+    }
+    return sensors;
 }
 
 void Thermals::initializeThermalModes() {

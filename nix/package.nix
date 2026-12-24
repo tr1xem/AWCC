@@ -51,9 +51,10 @@ set(LIBUSB_BUILD_STATIC
 
 FetchContent_Declare(
   libusb
-  GIT_REPOSITORY https://github.com/libusb/libusb-cmake.git
-  GIT_TAG main
-  GIT_SHALLOW TRUE)
+  # v1.0.29-0
+  URL https://github.com/libusb/libusb-cmake/archive/refs/tags/v1.0.29-0.tar.gz
+  URL_HASH
+    SHA256=8fc8f9f42eb5115b5fe55e44a992540656bf2793e1b3d023fba907c4b6e72039)
 FetchContent_MakeAvailable(libusb)'';
       libusbReplace = ''
 # ===================== libusb =====================
@@ -67,8 +68,10 @@ include(ExternalProject)
 
 ExternalProject_Add(
   libevdev
-  GIT_REPOSITORY https://gitlab.freedesktop.org/libevdev/libevdev.git
-  GIT_TAG master
+  # 1.13.6
+  URL https://www.freedesktop.org/software/libevdev/libevdev-1.13.6.tar.xz
+  URL_HASH
+    SHA256=73f215eccbd8233f414737ac06bca2687e67c44b97d2d7576091aa9718551110
   CONFIGURE_COMMAND
     meson setup <BINARY_DIR> <SOURCE_DIR> --default-library=static
     -Ddocumentation=disabled -Dtests=disabled -Dtools=disabled
@@ -94,9 +97,10 @@ target_link_libraries(libevdev::libevdev INTERFACE PkgConfig::LIBEVDEV)'';
       loguruBlock = ''
 FetchContent_Declare(
   loguru
-  GIT_REPOSITORY https://github.com/emilk/loguru
-  GIT_TAG master
-  GIT_SHALLOW TRUE)
+  # master of 2025-01, past the last release
+  URL https://github.com/emilk/loguru/archive/ba2240d19baedc5a6727383040ff309810f0f825.tar.gz
+  URL_HASH
+    SHA256=1039add2ee9de66d3d17d68518e9584cc07d0a1db45d0f78962a3238e7573132)
 set(LOGURU_WITH_STREAMS
     TRUE
     CACHE BOOL "" FORCE)
@@ -104,9 +108,10 @@ FetchContent_MakeAvailable(loguru)'';
       jsonBlock = ''
 FetchContent_Declare(
   json
-  GIT_REPOSITORY https://github.com/nlohmann/json.git
-  GIT_TAG master
-  GIT_SHALLOW TRUE)
+  # v3.12.0
+  URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
+  URL_HASH
+    SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa)
 FetchContent_MakeAvailable(json)'';
       glfwBlock = ''
 set(GLFW_BUILD_EXAMPLES
@@ -124,16 +129,18 @@ set(GLFW_INSTALL
 
 FetchContent_Declare(
   glfw
-  GIT_REPOSITORY https://github.com/glfw/glfw.git
-  GIT_TAG master
-  GIT_SHALLOW TRUE)
+  # 3.4
+  URL https://github.com/glfw/glfw/archive/refs/tags/3.4.tar.gz
+  URL_HASH
+    SHA256=c038d34200234d071fae9345bc455e4a8f2f544ab60150765d7704e08f3dac01)
 FetchContent_MakeAvailable(glfw)'';
       stbBlock = ''
 FetchContent_Declare(
   stb
-  GIT_REPOSITORY https://github.com/nothings/stb.git
-  GIT_TAG master
-  GIT_SHALLOW TRUE)
+  # master of this date; stb has no releases
+  URL https://github.com/nothings/stb/archive/21866938dc8288aec83f31bb02e655a0d3847cd7.tar.gz
+  URL_HASH
+    SHA256=53acae7521c3456309e5ca44a738819040e2c458b1a8e808d2950abbea5e146c)
 FetchContent_MakeAvailable(stb)'';
     in ''
     # Make install destinations relative so they respect CMAKE_INSTALL_PREFIX

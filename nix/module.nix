@@ -7,21 +7,6 @@ let
 
       # NixOS patches
 
-      # Font footer null dereference (--gui SIGSEGV)
-      sed -i '/^         ImFont \&fontbold, int \&brightness, EffectController \&effects,$/a\         ImFont \&fontfooter,' include/Gui.h
-      sed -i 's/EffectController \&effects, bool \&turbo)/EffectController \&effects, ImFont \&fontfooter, bool \&turbo)/' src/gui/Gui.cpp
-      sed -i '/^        static ImGuiIO \&io = ImGui::GetIO();$/,/^        ImGui::PushFont(fontfooter);$/c\        ImGui::PushFont(\&fontfooter);' src/gui/Gui.cpp
-      sed -i '/roboto_light, static_cast<int>(roboto_light_len), 17\.0F, \&cfg);/a\
-        ImFont *fontfooter = io.Fonts->AddFontFromMemoryTTF(\
-            roboto_medium, roboto_medium_len, 15.0F, \&cfg);' src/gui/Render.cpp
-      sed -i 's/\*smallFont, \*fontbold, brightness, effects, turbo)/*smallFont, *fontbold, brightness, effects, *fontfooter, turbo)/' src/gui/Render.cpp
-
-      # Strip pkexec/sudo from daemon-bound commands (daemon runs as root)
-      sed -i 's|result = m_daemon\.executeFromDaemon(command\.c_str());|{ std::string dCmd = command; size_t pp = dCmd.find("pkexec "); if (pp != std::string::npos) dCmd.erase(pp, 7); result = m_daemon.executeFromDaemon(dCmd.c_str()); }|' src/AcpiUtils.cpp
-      sed -i 's|m_daemon\.executeFromDaemon(cmd\.c_str());|{ auto p = cmd.find("sudo "); if (p != std::string::npos) cmd.erase(p, 5); m_daemon.executeFromDaemon(cmd.c_str()); }|' src/AcpiUtils.cpp
-      sed -i 's|pkexec sh|(?:pkexec )?sh|' src/Daemon.cpp
-      sed -i 's~\\| sudo tee~\\| (?:sudo )?tee~g' src/Daemon.cpp
-
       # Allow root (sudo) clients to connect to daemon
       # sed -i 's|cred.uid != EXPECTED_UID|cred.uid != EXPECTED_UID \&\& cred.uid != 0|' src/Daemon.cpp
     '';

@@ -1,0 +1,24 @@
+name: "Build and Test"
+on:
+    push:
+        branches: [main]
+    pull_request:
+
+jobs:
+    build:
+        runs-on: ubuntu-24.04
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: Install dependencies
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl1-mesa-dev libxkbcommon-dev wayland-protocols libwayland-dev libwayland-egl-backend-dev pkg-config cmake ninja-build git meson libudev-dev
+
+            - name: Build
+              run: |
+                  cmake -S . -B build -G Ninja -DAWCC_BUILD_TESTS=ON
+                  cmake --build build
+
+            - name: Test
+              run: ctest --test-dir build --output-on-failure --no-tests=error

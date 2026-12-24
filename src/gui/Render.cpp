@@ -5,7 +5,9 @@
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
+#include "imgui_internal.h" // the queue of pending input
 #include "resource.h"
+#include <algorithm>
 #include <format>
 #include <loguru.hpp>
 #include <string>
@@ -15,6 +17,9 @@
 static void glfw_error_callback(int error, const char *description) {
     LOG_S(ERROR) << "GLFW Error " << error << ": " << description;
 }
+
+// Exposing or resizing the window needs a redraw but is no ImGui input.
+static bool windowDamaged = false;
 
 static void keepWindowSizeFixed(GLFWwindow *window, int bufferWidth,
                                 int bufferHeight) {
@@ -27,7 +32,7 @@ static void keepWindowSizeFixed(GLFWwindow *window, int bufferWidth,
     }
 }
 bool RenderUi::Init(Thermals &thermals, AcpiUtils &acpiUtils,
-                    EffectController &effects) {
+                    EffectController &effects, Daemon &daemon) {
     glfwSetErrorCallback(glfw_error_callback);
     glfwInitHint(GLFW_WAYLAND_LIBDECOR, GLFW_WAYLAND_DISABLE_LIBDECOR);
     if (glfwInit() == 0)
@@ -49,7 +54,8 @@ bool RenderUi::Init(Thermals &thermals, AcpiUtils &acpiUtils,
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
-    io.IniFilename = nullptr;  // Disable imgui.ini (window is fixed-size, no layout to save)
+    io.IniFilename =
+        nullptr; // Disable imgui.ini (window is fixed-size, no layout to save)
     (void)io;
     ImFontConfig cfg;
     cfg.FontDataOwnedByAtlas = false;
@@ -59,8 +65,14 @@ bool RenderUi::Init(Thermals &thermals, AcpiUtils &acpiUtils,
         roboto_bold, static_cast<int>(roboto_bold_len), 18.0F, &cfg);
     ImFont *smallFont = io.Fonts->AddFontFromMemoryTTF(
         roboto_light, static_cast<int>(roboto_light_len), 17.0F, &cfg);
+    ImFont *fontfooter = io.Fonts->AddFontFromMemoryTTF(
+        roboto_medium, static_cast<int>(roboto_medium_len), 15.0F, &cfg);
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+    glfwSetWindowRefreshCallback(window,
+                                 [](GLFWwindow *) { windowDamaged = true; });
+    glfwSetFramebufferSizeCallback(
+        window, [](GLFWwindow *, int, int) { windowDamaged = true; });
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init(glsl_version);
 
@@ -96,13 +108,32 @@ bool RenderUi::Init(Thermals &thermals, AcpiUtils &acpiUtils,
     static int h, w;
     // glfwGetFramebufferSize(window, &w, &h);
     // keepWindowSizeFixed(window, w, h);
-    // Main loop
+    // Main loop. Draws only after input or when the UI says a frame is due;
+    // ImGui needs a few frames to settle each time.
+    constexpr int SETTLE_FRAMES = 3;
+    int frames = SETTLE_FRAMES;
+    double due = 0.0;
     while (glfwWindowShouldClose(window) == 0) {
-        glfwPollEvents();
+        if (frames > 0) {
+            glfwPollEvents();
+        } else {
+            // Gamepad input raises no events.
+            const bool gamepad = glfwJoystickIsGamepad(GLFW_JOYSTICK_1);
+            const double left = std::max(due - glfwGetTime(), 0.001);
+            glfwWaitEventsTimeout(gamepad ? std::min(left, 0.05) : left);
+            // The wait also returns for the compositor's replies to our own
+            // frames (Wayland), so look for a reason to draw.
+            if (!gamepad && !windowDamaged && glfwGetTime() < due &&
+                GImGui->InputEventsQueue.empty())
+                continue;
+            frames = SETTLE_FRAMES;
+        }
+        windowDamaged = false;
         if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) != 0) {
-            ImGui_ImplGlfw_Sleep(10);
+            glfwWaitEvents();
             continue;
         }
+        --frames;
 
         static int h, w;
         glfwGetWindowSize(window, &w, &h);
@@ -113,8 +144,10 @@ bool RenderUi::Init(Thermals &thermals, AcpiUtils &acpiUtils,
         ImVec4 clear_color = ImVec4(0.00F, 0.00F, 0.00F, 0.00F);
 
         // LOG_S(INFO) << "Rendering" << h << w;
-        Gui::App(h, w, thermals, acpiUtils, selected, gpuBoost, cpuBoost,
-                 *smallFont, *fontbold, brightness, effects, turbo);
+        const double wait = Gui::App(
+            h, w, thermals, acpiUtils, selected, gpuBoost, cpuBoost, *smallFont,
+            *fontbold, brightness, effects, turbo, daemon, *fontfooter);
+        due = glfwGetTime() + wait;
 
         // Rendering
         ImGui::Render();
@@ -141,6 +174,7 @@ bool RenderUi::Init(Thermals &thermals, AcpiUtils &acpiUtils,
 
         glfwSwapBuffers(window);
     }
+    Gui::EndZoneTest(effects);
     // Cleanup
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();

@@ -44,6 +44,7 @@ class LightFX {
     LightFX();
     ~LightFX();
     void deviceOpen();
+    bool isOpen() const { return m_deviceHandle != nullptr; }
     void deviceAcquire();
     void deviceClose();
     void deviceRelease();

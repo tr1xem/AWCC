@@ -35,7 +35,7 @@ void LightFX::deviceOpen() {
         struct libusb_device_descriptor descriptor = {.bLength = 0};
         if (libusb_get_device_descriptor(devices[i], &descriptor) != 0) {
             LOG_S(ERROR) << ("Failed to get device descriptor");
-            return;
+            continue;
         }
         if (descriptor.idVendor == 0x187c && (descriptor.idProduct == 0x0551 ||
                                               descriptor.idProduct == 0x0550)) {
@@ -46,15 +46,13 @@ void LightFX::deviceOpen() {
             break;
         }
     }
+    // Open before the list is freed: freeing drops its reference to the device.
+    const bool opened =
+        device != nullptr && libusb_open(device, &m_deviceHandle) == 0;
     libusb_free_device_list(devices, 1);
-    if (device == nullptr) {
-        LOG_S(ERROR) << "Failed to find device";
-        return;
-    }
-
-    if (libusb_open(device, &m_deviceHandle) != 0) {
-        LOG_S(ERROR) << "Failed to open device";
-        return;
+    if (!opened) {
+        LOG_S(ERROR) << (device == nullptr ? "Failed to find device"
+                                           : "Failed to open device");
     }
 };
 

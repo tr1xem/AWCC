@@ -182,7 +182,8 @@
     "Alienware m18 R2": {
         "featureSet": "1111111",
         "thermalModes": "11110111",
-        "lightingModes": "111111"
+        "lightingModes": "111111",
+        "keyboardZones": ["0x0", "0x1", "0x2", "0x4"]
     },
     "Alienware x14": {
         "featureSet": "1111111",

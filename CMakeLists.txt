@@ -36,6 +36,13 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
     BYPRODUCTS ${CMAKE_SOURCE_DIR}/compile_commands.json)
 endif()
 
+# Stamp unpacked downloads with the time of unpacking, so a changed version is
+# rebuilt.
+if(POLICY CMP0135)
+  cmake_policy(SET CMP0135 NEW)
+endif()
+
+# Downloads are pinned by checksum, so a build does not change under our feet.
 include(FetchContent)
 find_package(OpenGL REQUIRED)
 
@@ -46,9 +53,10 @@ endif()
 # ===================== Loguru =====================
 FetchContent_Declare(
   loguru
-  GIT_REPOSITORY https://github.com/emilk/loguru
-  GIT_TAG master
-  GIT_SHALLOW TRUE)
+  # master of 2025-01, past the last release
+  URL https://github.com/emilk/loguru/archive/ba2240d19baedc5a6727383040ff309810f0f825.tar.gz
+  URL_HASH
+    SHA256=1039add2ee9de66d3d17d68518e9584cc07d0a1db45d0f78962a3238e7573132)
 set(LOGURU_WITH_STREAMS
     TRUE
     CACHE BOOL "" FORCE)
@@ -57,9 +65,10 @@ FetchContent_MakeAvailable(loguru)
 # ===================== nlohmann_json =====================
 FetchContent_Declare(
   json
-  GIT_REPOSITORY https://github.com/nlohmann/json.git
-  GIT_TAG master
-  GIT_SHALLOW TRUE)
+  # v3.12.0
+  URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
+  URL_HASH
+    SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa)
 FetchContent_MakeAvailable(json)
 
 # ===================== GLFW =====================
@@ -78,17 +87,19 @@ set(GLFW_INSTALL
 
 FetchContent_Declare(
   glfw
-  GIT_REPOSITORY https://github.com/glfw/glfw.git
-  GIT_TAG master
-  GIT_SHALLOW TRUE)
+  # 3.4
+  URL https://github.com/glfw/glfw/archive/refs/tags/3.4.tar.gz
+  URL_HASH
+    SHA256=c038d34200234d071fae9345bc455e4a8f2f544ab60150765d7704e08f3dac01)
 FetchContent_MakeAvailable(glfw)
 
 # ===================== ImGui =====================
 FetchContent_Declare(
   imgui
-  GIT_REPOSITORY https://github.com/ocornut/imgui.git
-  GIT_TAG master
-  GIT_SHALLOW TRUE)
+  # v1.91.8, the same as nix/package.nix
+  URL https://github.com/ocornut/imgui/archive/refs/tags/v1.91.8.tar.gz
+  URL_HASH
+    SHA256=db3a2e02bfd6c269adf0968950573053d002f40bdfb9ef2e4a90bce804b0f286)
 FetchContent_MakeAvailable(imgui)
 
 add_library(imgui STATIC)
@@ -121,9 +132,10 @@ set(LIBUSB_BUILD_STATIC
 
 FetchContent_Declare(
   libusb
-  GIT_REPOSITORY https://github.com/libusb/libusb-cmake.git
-  GIT_TAG main
-  GIT_SHALLOW TRUE)
+  # v1.0.29-0
+  URL https://github.com/libusb/libusb-cmake/archive/refs/tags/v1.0.29-0.tar.gz
+  URL_HASH
+    SHA256=8fc8f9f42eb5115b5fe55e44a992540656bf2793e1b3d023fba907c4b6e72039)
 FetchContent_MakeAvailable(libusb)
 
 # ===================== libevdev ============================================
@@ -131,8 +143,10 @@ include(ExternalProject)
 
 ExternalProject_Add(
   libevdev
-  GIT_REPOSITORY https://gitlab.freedesktop.org/libevdev/libevdev.git
-  GIT_TAG master
+  # 1.13.6
+  URL https://www.freedesktop.org/software/libevdev/libevdev-1.13.6.tar.xz
+  URL_HASH
+    SHA256=73f215eccbd8233f414737ac06bca2687e67c44b97d2d7576091aa9718551110
   CONFIGURE_COMMAND
     meson setup <BINARY_DIR> <SOURCE_DIR> --default-library=static
     -Ddocumentation=disabled -Dtests=disabled -Dtools=disabled
@@ -153,9 +167,10 @@ add_dependencies(libevdev::libevdev libevdev)
 # ===================== stb =====================
 FetchContent_Declare(
   stb
-  GIT_REPOSITORY https://github.com/nothings/stb.git
-  GIT_TAG master
-  GIT_SHALLOW TRUE)
+  # master of this date; stb has no releases
+  URL https://github.com/nothings/stb/archive/21866938dc8288aec83f31bb02e655a0d3847cd7.tar.gz
+  URL_HASH
+    SHA256=53acae7521c3456309e5ca44a738819040e2c458b1a8e808d2950abbea5e146c)
 FetchContent_MakeAvailable(stb)
 
 # ===================== App =====================
@@ -230,3 +245,10 @@ else()
 endif()
 
 install(FILES database.json DESTINATION ${AWCC_CONFIG_DIR})
+
+# ===================== Tests =====================
+option(AWCC_BUILD_TESTS "Build the tests" OFF)
+if(AWCC_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()
