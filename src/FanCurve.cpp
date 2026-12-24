@@ -1,14 +1,10 @@
 #include "FanCurve.h"
-#include "Thermals.h"
 
 #include <algorithm>
 #include <loguru.hpp>
 #include <utility>
 
-using namespace std::chrono_literals;
-
 namespace {
-constexpr auto INTERVAL = 2s;
 // The boost drops only after the temperature has fallen this far.
 constexpr int HYSTERESIS = 3;
 // A temperature no sensor reports: the next run writes the target again.
@@ -22,7 +18,7 @@ int FanCurveControl::run() {
     const auto now = std::chrono::steady_clock::now();
     if (now >= m_next) {
         m_tick();
-        m_next = now + INTERVAL;
+        m_next = now + m_interval;
         if (!m_settings.curveEnabled)
             return -1;
     }
@@ -33,11 +29,11 @@ int FanCurveControl::run() {
 // An enabled curve owns the boost outside G-Mode. Whatever it finds before its
 // first write, e.g. left by a crash, is taken over.
 void FanCurveControl::m_tick() {
-    if (m_thermals.isGmodeActive()) {
+    if (m_fans.isGmodeActive()) {
         m_forget();
         return;
     }
-    const std::vector<SensorReading> temps = m_thermals.readTemps();
+    const std::vector<SensorReading> temps = m_fans.readTemps();
 
     // False if the boost was set by somebody else.
     const auto follow = [&](Group &group, const Curve &curve,
@@ -55,7 +51,7 @@ void FanCurveControl::m_tick() {
         // False if G-Mode started meanwhile: it wants full boost.
         const auto write = [&](int boost) {
             setBoost(boost);
-            if (!m_thermals.isGmodeActive())
+            if (!m_fans.isGmodeActive())
                 return true;
             setBoost(100);
             group = {};
@@ -91,12 +87,12 @@ void FanCurveControl::m_tick() {
 
     if (!follow(
             m_cpu, m_settings.cpuCurve, "CPU",
-            [this] { return m_thermals.getCpuBoost(); },
-            [this](int boost) { m_thermals.setCpuBoost(boost); }) ||
+            [this] { return m_fans.getCpuBoost(); },
+            [this](int boost) { m_fans.setCpuBoost(boost); }) ||
         !follow(
             m_gpu, m_settings.gpuCurve, "GPU",
-            [this] { return m_thermals.getGpuBoost(); },
-            [this](int boost) { m_thermals.setGpuBoost(boost); })) {
+            [this] { return m_fans.getGpuBoost(); },
+            [this](int boost) { m_fans.setGpuBoost(boost); })) {
         m_releaseLocked();
         m_turnOff();
     }
@@ -120,7 +116,7 @@ void FanCurveControl::m_forget() {
 void FanCurveControl::m_releaseLocked() {
     if (!m_settings.curveEnabled)
         return;
-    const bool gmode = m_thermals.isGmodeActive();
+    const bool gmode = m_fans.isGmodeActive();
     const auto handBack = [gmode](const Group &group, int current,
                                   auto setBoost) {
         const bool byHand =
@@ -128,10 +124,10 @@ void FanCurveControl::m_releaseLocked() {
         if (current != 0 && !byHand && !(gmode && current >= 100))
             setBoost(0);
     };
-    handBack(m_cpu, m_thermals.getCpuBoost(),
-             [this](int boost) { m_thermals.setCpuBoost(boost); });
-    handBack(m_gpu, m_thermals.getGpuBoost(),
-             [this](int boost) { m_thermals.setGpuBoost(boost); });
+    handBack(m_cpu, m_fans.getCpuBoost(),
+             [this](int boost) { m_fans.setCpuBoost(boost); });
+    handBack(m_gpu, m_fans.getGpuBoost(),
+             [this](int boost) { m_fans.setGpuBoost(boost); });
     m_forget();
 }
 
@@ -145,7 +141,7 @@ void FanCurveControl::changeMode(const std::function<void()> &change) {
     change();
     m_forget();
     // A switch may take two requests, e.g. G-Mode and then its mode code.
-    m_next = std::chrono::steady_clock::now() + INTERVAL;
+    m_next = std::chrono::steady_clock::now() + m_interval;
 }
 
 void FanCurveControl::disable() {
@@ -159,7 +155,7 @@ void FanCurveControl::disable() {
 std::string FanCurveControl::handleRequest(std::string_view request) {
     const std::lock_guard lock(m_modeMutex);
     if (request == "on") {
-        if (m_thermals.readTemps().empty() || m_thermals.getCpuBoost() < 0)
+        if (m_fans.readTemps().empty() || m_fans.getCpuBoost() < 0)
             return "unsupported";
         m_settings.curveEnabled = true;
         m_forget();

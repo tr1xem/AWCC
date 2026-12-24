@@ -245,3 +245,10 @@ else()
 endif()
 
 install(FILES database.json DESTINATION ${AWCC_CONFIG_DIR})
+
+# ===================== Tests =====================
+option(AWCC_BUILD_TESTS "Build the tests" OFF)
+if(AWCC_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()

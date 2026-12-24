@@ -1,4 +1,5 @@
 #pragma once
+#include "FanHardware.h"
 #include "Settings.h"
 #include <chrono>
 #include <functional>
@@ -6,14 +7,15 @@
 #include <string>
 #include <string_view>
 
-class Thermals;
-
 // Daemon side: drives the fan boost from the temperatures. Boost only adds to
 // the firmware's own fan control, so 0 hands the fans back to the firmware.
 class FanCurveControl {
   public:
-    FanCurveControl(Thermals &thermals, Settings &settings)
-        : m_thermals(thermals), m_settings(settings) {}
+    // `interval` is the time between two looks at the temperatures.
+    FanCurveControl(
+        FanHardware &fans, Settings &settings,
+        std::chrono::milliseconds interval = std::chrono::seconds(2))
+        : m_fans(fans), m_settings(settings), m_interval(interval) {}
 
     // Does due work and returns the milliseconds until the next, -1 if off.
     int run();
@@ -39,8 +41,9 @@ class FanCurveControl {
     void m_releaseLocked();
     void m_turnOff();
 
-    Thermals &m_thermals;
+    FanHardware &m_fans;
     Settings &m_settings;
+    const std::chrono::milliseconds m_interval;
     Group m_cpu;
     Group m_gpu;
     std::chrono::steady_clock::time_point m_next;

@@ -10,8 +10,13 @@
 
 using json = nlohmann::json;
 
+// The tests build with a path of their own.
+#ifndef AWCC_CONFIG_PATH
+#define AWCC_CONFIG_PATH "/etc/awcc/config.json"
+#endif
+
 namespace {
-constexpr const char *PATH = "/etc/awcc/config.json";
+constexpr const char *PATH = AWCC_CONFIG_PATH;
 constexpr int MAX_TEMPERATURE = 110;
 constexpr std::size_t MAX_POINTS = 8;
 } // namespace

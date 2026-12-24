@@ -1,21 +1,17 @@
 #pragma once
 #include "AcpiUtils.h"
+#include "FanHardware.h"
 #include "database.h"
 #include <string>
 #include <unordered_map>
 #include <vector>
-
-struct SensorReading {
-    std::string name;
-    int value;
-};
 
 struct Sensors {
     std::vector<SensorReading> temps; // degrees Celsius
     std::vector<SensorReading> fans;  // RPM
 };
 
-class Thermals {
+class Thermals : public FanHardware {
   private:
     enum class FanKind : std::uint8_t { Cpu, Gpu };
     [[nodiscard]] std::vector<int> m_acpiFanIds(FanKind kind) const;
@@ -42,13 +38,13 @@ class Thermals {
     ~Thermals();
     void setThermalMode(ThermalModes mode);
     bool supportsThemeralMode(ThermalModes mode);
-    void setCpuBoost(int boost);
-    void setGpuBoost(int boost);
-    int getCpuBoost();
-    int getGpuBoost();
+    void setCpuBoost(int boost) override;
+    void setGpuBoost(int boost) override;
+    int getCpuBoost() override;
+    int getGpuBoost() override;
     Sensors readSensors();
-    std::vector<SensorReading> readTemps(); // "CPU" and "GPU" among them
-    bool isGmodeActive();
+    std::vector<SensorReading> readTemps() override;
+    bool isGmodeActive() override;
     ThermalModes getCurrentMode();
 
     ThermalModes queryThermalMode();
