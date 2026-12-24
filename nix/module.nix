@@ -7,15 +7,6 @@ let
 
       # NixOS patches
 
-      # Font footer null dereference (--gui SIGSEGV)
-      sed -i '/^         ImFont \&fontbold, int \&brightness, EffectController \&effects,$/a\         ImFont \&fontfooter,' include/Gui.h
-      sed -i 's/EffectController \&effects, bool \&turbo)/EffectController \&effects, ImFont \&fontfooter, bool \&turbo)/' src/gui/Gui.cpp
-      sed -i '/^        static ImGuiIO \&io = ImGui::GetIO();$/,/^        ImGui::PushFont(fontfooter);$/c\        ImGui::PushFont(\&fontfooter);' src/gui/Gui.cpp
-      sed -i '/roboto_light, static_cast<int>(roboto_light_len), 17\.0F, \&cfg);/a\
-        ImFont *fontfooter = io.Fonts->AddFontFromMemoryTTF(\
-            roboto_medium, roboto_medium_len, 15.0F, \&cfg);' src/gui/Render.cpp
-      sed -i 's/\*smallFont, \*fontbold, brightness, effects, turbo)/*smallFont, *fontbold, brightness, effects, *fontfooter, turbo)/' src/gui/Render.cpp
-
       # Allow root (sudo) clients to connect to daemon
       # sed -i 's|cred.uid != EXPECTED_UID|cred.uid != EXPECTED_UID \&\& cred.uid != 0|' src/Daemon.cpp
     '';

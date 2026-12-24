@@ -7,6 +7,7 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include "helper.h"
 #include <GL/gl.h>
+#include <algorithm>
 #include <stb_image.h>
 #include <string>
 
@@ -360,10 +361,11 @@ static inline void GuiKeyboardLightingBar(int &selectedMode, ImVec4 &color,
         }
     }
 }
-void Gui::App(int h, int w, Thermals &thermals, AcpiUtils &acpiUtils,
-              int &selectedMode, int &gpuBoost, int &cpuBoost,
-              ImFont &smallFont, ImFont &fontbold, int &brightness,
-              EffectController &effects, bool &turbo) {
+double Gui::App(int h, int w, Thermals &thermals, AcpiUtils &acpiUtils,
+                int &selectedMode, int &gpuBoost, int &cpuBoost,
+                ImFont &smallFont, ImFont &fontbold, int &brightness,
+                EffectController &effects, bool &turbo, Daemon &daemon,
+                ImFont &fontfooter) {
 
     static int kblastval = brightness;
     static float kbtimer = 0.0F;
@@ -372,6 +374,36 @@ void Gui::App(int h, int w, Thermals &thermals, AcpiUtils &acpiUtils,
     static int gpulastVal = gpuBoost;
     static float gputimer = 0.0F;
     constexpr float debounceSeconds = 0.5F; // 300 ms
+    constexpr float refreshSeconds = 2.0F;
+    static Sensors sensors;
+    static auto savedAt = Settings::changed();
+    static Settings saved = Settings::load();
+    static float sensorAge = refreshSeconds; // read on the first frame
+    bool cpuChanged = false;
+    bool gpuChanged = false;
+    bool kbChanged = false;
+
+    sensorAge += ImGui::GetIO().DeltaTime;
+    if (sensorAge >= refreshSeconds) {
+        sensorAge = 0.0F;
+        sensors = thermals.readSensors();
+        // Reread only when rewritten: after an "unsaved" reply what is on
+        // screen is newer than the file.
+        if (const auto changed = Settings::changed(); changed != savedAt) {
+            savedAt = changed;
+            saved = Settings::load();
+        }
+        // Follow changes made elsewhere: the fan curve, G-Mode, the CLI.
+        // Without the daemon, a read could ask for a password.
+        if (!ImGui::IsAnyItemActive() && daemon.isDaemonRunning()) {
+            if (const int now = thermals.getCpuBoost();
+                now >= 0 && cpuBoost == cpulastVal)
+                cpuBoost = cpulastVal = now;
+            if (const int now = thermals.getGpuBoost();
+                now >= 0 && gpuBoost == gpulastVal)
+                gpuBoost = gpulastVal = now;
+        }
+    }
 
     static ImGuiWindowFlags main_flags =
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
@@ -399,154 +431,150 @@ void Gui::App(int h, int w, Thermals &thermals, AcpiUtils &acpiUtils,
         //                      ImGui::GetStyle().ItemSpacing.x - 5.0F);
         // ImGui::Text("x");
         ImGui::Separator();
-
-        // NOTE:: POWER MODE
-        ImGui::Text("Power Modes");
-        ImGui::Dummy(ImVec2(5, 5));
         ImGui::PopFont();
-        const char *firstMode{};
-        if (acpiUtils.hasThermalMode(ThermalModeSet::BatterySaver)) {
-            firstMode = "Battery";
-        } else {
 
-            firstMode = "Cool";
+        const bool tabs = ImGui::BeginTabBar("tabs");
+        if (tabs && ImGui::BeginTabItem("Control")) {
+            // NOTE:: POWER MODE
+            ImGui::PushFont(&fontbold);
+            ImGui::Text("Power Modes");
+            ImGui::Dummy(ImVec2(5, 5));
+            ImGui::PopFont();
+            const char *firstMode{};
+            if (acpiUtils.hasThermalMode(ThermalModeSet::BatterySaver)) {
+                firstMode = "Battery";
+            } else {
+
+                firstMode = "Cool";
+            }
+            const char *labels[] = {firstMode, "Quiet", "Balanced",
+                                    "Performance", "G-mode"};
+
+            ImGui::PushFont(&smallFont);
+            ModeButtonList(labels, thermals, acpiUtils, selectedMode);
+            ImGui::PopFont();
+
+            // NOTE:: CPU FAN BOOST
+            ImGui::Dummy(ImVec2(0, 10));
+            ImGui::PushFont(&fontbold);
+            ImGui::Text("CPU Fan Boost");
+            ImGui::SameLine();
+            ImGui::SetCursorPosX(ImGui::GetWindowWidth() -
+                                 ImGui::CalcTextSize("00%").x -
+                                 ImGui::GetStyle().ItemSpacing.x - 5.0F);
+            ImGui::Text("%d%%", cpuBoost);
+            ImGui::PopFont();
+            ImGui::Spacing();
+            ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x);
+            cpuChanged = ImGui::SliderInt("##cpuBoost", &cpuBoost, 0, 100);
+            ImGui::PopItemWidth();
+
+            // NOTE:: GPU FAN BOOST
+            ImGui::Dummy(ImVec2(0, 10));
+            ImGui::PushFont(&fontbold);
+            ImGui::Text("GPU Fan Boost");
+            ImGui::SameLine();
+            ImGui::SetCursorPosX(ImGui::GetWindowWidth() -
+                                 ImGui::CalcTextSize("00%").x -
+                                 ImGui::GetStyle().ItemSpacing.x - 5.0F);
+            ImGui::Text("%d%%", gpuBoost);
+            ImGui::PopFont();
+            ImGui::Spacing();
+            ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x);
+            gpuChanged = ImGui::SliderInt("##gpuBoost", &gpuBoost, 0, 100);
+            ImGui::PopItemWidth();
+            if (saved.curveEnabled)
+                ImGui::TextDisabled(
+                    "Set by the fan curve; moving a slider turns "
+                    "it off.");
+
+            // NOTE:: SENSORS
+            ImGui::Dummy(ImVec2(0, 5));
+            for (const auto &temp : sensors.temps) {
+                ImGui::Text("%s %d\u00B0C", temp.name.c_str(), temp.value);
+                ImGui::SameLine(0.0F, 20.0F);
+            }
+            ImGui::NewLine();
+            for (std::size_t i = 0; i < sensors.fans.size(); ++i) {
+                const auto &fan = sensors.fans[i];
+                ImGui::Text("%s %d RPM", fan.name.c_str(), fan.value);
+                // Two fans to a line.
+                if (i % 2 == 0 && i + 1 < sensors.fans.size())
+                    ImGui::SameLine(ImGui::GetWindowWidth() / 2.0F);
+            }
+
+            // NOTE : KB LIGHTING
+            ImGui::Dummy(ImVec2(0, 10));
+            ImGui::PushFont(&fontbold);
+            ImGui::Text("Keyboard Lighting Effects");
+            ImGui::PopFont();
+            ImGui::Dummy(ImVec2(0, 5));
+            static int kb_selectedMode = 0;
+            static ImVec4 kb_color = ImVec4(1.F, 0.F, 0.F, 1.F);
+            static bool kb_colorEnabled = true;
+
+            GuiKeyboardLightingBar(kb_selectedMode, kb_color, kb_colorEnabled,
+                                   effects);
+
+            // NOTE:: Brightness
+            ImGui::Dummy(ImVec2(0, 10));
+            ImGui::PushFont(&fontbold);
+            ImGui::Text("Keyboard Brightness");
+            ImGui::SameLine();
+            ImGui::SetCursorPosX(ImGui::GetWindowWidth() -
+                                 ImGui::CalcTextSize("00%").x -
+                                 ImGui::GetStyle().ItemSpacing.x - 5.0F);
+            ImGui::Text("%d%%", brightness);
+            ImGui::PopFont();
+            ImGui::Dummy(ImVec2(0, 5));
+            ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x);
+            kbChanged = ImGui::SliderInt("##kbbrightness", &brightness, 0, 100);
+            ImGui::PopItemWidth();
+
+            // NOTE :: TURBO BOOST
+            ImGui::Dummy(ImVec2(0, 10));
+            ImGui::PushFont(&fontbold);
+            ImGui::Text("Extra Settings");
+            ImGui::PopFont();
+            ImGui::Dummy(ImVec2(0, 5));
+            if (ImGui::Checkbox("Turbo Boost", &turbo)) {
+                acpiUtils.setTurboBoost(turbo);
+            }
+            ImGui::SetItemTooltip("Set Cpu's Max Frequency to a higher State");
+            ImGui::EndTabItem();
         }
-        const char *labels[] = {firstMode, "Quiet", "Balanced", "Performance",
-                                "G-mode"};
-
-        ImGui::PushFont(&smallFont);
-        ModeButtonList(labels, thermals, acpiUtils, selectedMode);
-        ImGui::PopFont();
-
-        // NOTE:: CPU FAN BOOST
-        ImGui::Dummy(ImVec2(0, 10));
-        ImGui::PushFont(&fontbold);
-        ImGui::Text("CPU Fan Boost");
-        ImGui::SameLine();
-        ImGui::SetCursorPosX(ImGui::GetWindowWidth() -
-                             ImGui::CalcTextSize("00%").x -
-                             ImGui::GetStyle().ItemSpacing.x - 5.0F);
-        ImGui::Text("%d%%", cpuBoost);
-        ImGui::PopFont();
-        ImGui::Spacing();
-        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x);
-        if (ImGui::SliderInt("##cpuBoost", &cpuBoost, 0, 100)) {
-            cputimer = 0.0F;
-        } else {
-            cputimer +=
-                ImGui::GetIO().DeltaTime; // Accumulate time when not changing
+        if (tabs && ImGui::BeginTabItem("Fan Curve")) {
+            CurveTab(daemon, saved, sensors, cpuBoost, gpuBoost);
+            ImGui::EndTabItem();
         }
+        if (tabs && ImGui::BeginTabItem("Lights")) {
+            LightsTab(daemon, effects, acpiUtils.getKeyboardZones(), saved);
+            ImGui::EndTabItem();
+        }
+        if (tabs)
+            ImGui::EndTabBar();
 
-        ImGui::PopItemWidth();
+        // Written once a slider has rested, also after a change of tab.
+        const float delta = ImGui::GetIO().DeltaTime;
+        cputimer = cpuChanged ? 0.0F : cputimer + delta;
+        gputimer = gpuChanged ? 0.0F : gputimer + delta;
+        kbtimer = kbChanged ? 0.0F : kbtimer + delta;
         if (cpuBoost != cpulastVal && cputimer > debounceSeconds) {
             cpulastVal = cpuBoost;
             thermals.setCpuBoost(cpuBoost);
         }
-
-        // NOTE:: GPU FAN BOOST
-        ImGui::Dummy(ImVec2(0, 10));
-        ImGui::PushFont(&fontbold);
-        ImGui::Text("GPU Fan Boost");
-        ImGui::SameLine();
-        ImGui::SetCursorPosX(ImGui::GetWindowWidth() -
-                             ImGui::CalcTextSize("00%").x -
-                             ImGui::GetStyle().ItemSpacing.x - 5.0F);
-        ImGui::Text("%d%%", gpuBoost);
-        ImGui::PopFont();
-        ImGui::Spacing();
-        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x);
-        if (ImGui::SliderInt("##gpuBoost", &gpuBoost, 0, 100)) {
-            gputimer = 0.0F;
-        } else {
-            gputimer +=
-                ImGui::GetIO().DeltaTime; // Accumulate time when not changing
-        }
-
-        ImGui::PopItemWidth();
         if (gpuBoost != gpulastVal && gputimer > debounceSeconds) {
             gpulastVal = gpuBoost;
             thermals.setGpuBoost(gpuBoost);
         }
-
-        // NOTE:: SENSORS
-        static Sensors sensors;
-        static float sensorAge = 2.0F; // read on the first frame
-        sensorAge += ImGui::GetIO().DeltaTime;
-        if (sensorAge >= 2.0F) {
-            sensorAge = 0.0F;
-            sensors = thermals.readSensors();
-        }
-        ImGui::Dummy(ImVec2(0, 5));
-        for (const auto &temp : sensors.temps) {
-            ImGui::Text("%s %d\u00B0C", temp.name.c_str(), temp.value);
-            ImGui::SameLine(0.0F, 20.0F);
-        }
-        ImGui::NewLine();
-        for (std::size_t i = 0; i < sensors.fans.size(); ++i) {
-            const auto &fan = sensors.fans[i];
-            ImGui::Text("%s %d RPM", fan.name.c_str(), fan.value);
-            // Two fans to a line.
-            if (i % 2 == 0 && i + 1 < sensors.fans.size())
-                ImGui::SameLine(ImGui::GetWindowWidth() / 2.0F);
-        }
-
-        // NOTE : KB LIGHTING
-        ImGui::Dummy(ImVec2(0, 10));
-        ImGui::PushFont(&fontbold);
-        ImGui::Text("Keyboard Lighting Effects");
-        ImGui::PopFont();
-        ImGui::Dummy(ImVec2(0, 5));
-        static int kb_selectedMode = 0;
-        static ImVec4 kb_color = ImVec4(1.F, 0.F, 0.F, 1.F);
-        static bool kb_colorEnabled = true;
-
-        GuiKeyboardLightingBar(kb_selectedMode, kb_color, kb_colorEnabled,
-                               effects);
-
-        // NOTE:: Brightness
-        ImGui::Dummy(ImVec2(0, 10));
-        ImGui::PushFont(&fontbold);
-        ImGui::Text("Keyboard Brightness");
-        ImGui::SameLine();
-        ImGui::SetCursorPosX(ImGui::GetWindowWidth() -
-                             ImGui::CalcTextSize("00%").x -
-                             ImGui::GetStyle().ItemSpacing.x - 5.0F);
-        ImGui::Text("%d%%", brightness);
-        ImGui::PopFont();
-        ImGui::Dummy(ImVec2(0, 5));
-        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x);
-        if (ImGui::SliderInt("##kbbrightness", &brightness, 0, 100)) {
-            kbtimer = 0.0F;
-        } else {
-            kbtimer +=
-                ImGui::GetIO().DeltaTime; // Accumulate time when not changing
-        }
-        ImGui::PopItemWidth();
         if (brightness != kblastval && kbtimer > debounceSeconds) {
             kblastval = brightness;
             effects.Brightness(brightness);
         }
 
-        // NOTE :: TURBO BOOST
-        ImGui::Dummy(ImVec2(0, 10));
-        ImGui::PushFont(&fontbold);
-        ImGui::Text("Extra Settings");
-        ImGui::PopFont();
-        ImGui::Dummy(ImVec2(0, 5));
-        if (ImGui::Checkbox("Turbo Boost", &turbo)) {
-            acpiUtils.setTurboBoost(turbo);
-        }
-        ImGui::SetItemTooltip("Set Cpu's Max Frequency to a higher State");
-
         // NOTE: FO0TER
 
-        static ImGuiIO &io = ImGui::GetIO();
-
-        ImFontConfig cfg;
-        cfg.FontDataOwnedByAtlas = false;
-        static ImFont *fontfooter = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(
-            roboto_medium, roboto_medium_len, 15.0F, &cfg);
-        ImGui::PushFont(fontfooter);
+        ImGui::PushFont(&fontfooter);
 #ifndef NDEBUG
         const std::string VerText =
             std::string("Version ") + VERSION + "-Debug";
@@ -579,6 +607,22 @@ void Gui::App(int h, int w, Thermals &thermals, AcpiUtils &acpiUtils,
 
         ImGui::PopStyleColor();
         ImGui::PopFont();
-        ImGui::End();
     }
+
+    double wait = refreshSeconds - sensorAge;
+    const auto dueBy = [&wait](double seconds) {
+        wait = std::min(wait, seconds);
+    };
+    if (cpuBoost != cpulastVal)
+        dueBy(debounceSeconds - cputimer);
+    if (gpuBoost != gpulastVal)
+        dueBy(debounceSeconds - gputimer);
+    if (brightness != kblastval)
+        dueBy(debounceSeconds - kbtimer);
+    // Hover delays and the text cursor advance without input.
+    if (ImGui::IsAnyItemHovered() || ImGui::IsAnyItemActive() ||
+        ImGui::GetIO().WantTextInput)
+        dueBy(0.2);
+    ImGui::End();
+    return std::max(wait, 0.01);
 }

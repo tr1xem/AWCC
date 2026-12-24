@@ -1,10 +1,12 @@
 #include "EffectController.h"
 #include "Keyboard.h"
+#include "Settings.h"
 #include <algorithm> // for std::min
 #include <format>
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <numeric>
 #include <random>
 #include <string>
 #include <sys/stat.h>
@@ -40,9 +42,12 @@ std::string EffectController::handleKeyboardRequest(std::string_view request) {
 
 void EffectController::Brightness(uint8_t value) {
     value = std::min<int>(value, 100);
-    m_lightfx.deviceAcquire();
-    m_lightfx.SendSetDim(100 - value, m_zoneAll);
-    m_lightfx.deviceRelease();
+    {
+        const std::lock_guard lock(m_zoneMutex);
+        m_lightfx.deviceAcquire();
+        m_lightfx.SendSetDim(100 - value, m_zoneAll);
+        m_lightfx.deviceRelease();
+    }
     std::ofstream ofs(m_brightnessFile, std::ios::trunc);
     if (ofs.is_open()) {
         ofs << static_cast<int>(value);
@@ -231,6 +236,48 @@ void EffectController::DefaultBlue() {
     }
     m_lightfx.SendAnimationConfigSave(0x0061);
     m_lightfx.SendAnimationSetDefault(0x0061);
+    m_lightfx.deviceRelease();
+}
+
+namespace {
+std::vector<uint8_t> testableZones() {
+    std::vector<uint8_t> zones(ZONE_LIMIT);
+    std::iota(zones.begin(), zones.end(), 0);
+    return zones;
+}
+} // namespace
+
+void EffectController::ShowZone(uint8_t zone) {
+    std::vector<uint8_t> others = testableZones();
+    const std::vector<uint8_t> shown = {zone};
+    m_lightfx.deviceAcquire();
+    m_lightfx.SendSetDim(0, others);
+    std::erase(others, zone);
+    m_lightfx.SendAnimationConfigStart(0);
+    m_lightfx.SendZoneSelect(1, others);
+    m_lightfx.SendAddAction(m_actionColor, 1, 2, 0);
+    m_lightfx.SendZoneSelect(1, shown);
+    m_lightfx.SendAddAction(m_actionColor, 1, 2, 0xffffff);
+    m_lightfx.SendAnimationConfigPlay(0);
+    m_lightfx.deviceRelease();
+}
+
+void EffectController::DimZones() {
+    // AWCC only dims its own zones, so the others get full brightness back.
+    std::vector<uint8_t> others = testableZones();
+    std::erase_if(others, [this](uint8_t zone) {
+        return std::ranges::contains(m_zoneAll, zone);
+    });
+    m_lightfx.deviceAcquire();
+    m_lightfx.SendSetDim(0, others);
+    m_lightfx.SendSetDim(100 - getBrightness(), m_zoneAll);
+    m_lightfx.deviceRelease();
+}
+
+void EffectController::EndZoneTest() {
+    DimZones();
+    m_lightfx.deviceAcquire();
+    m_lightfx.SendAnimationPlay(0x0061);
     m_lightfx.deviceRelease();
 }
 

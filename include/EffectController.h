@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <loguru.hpp>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -15,6 +16,7 @@ class EffectController {
     };
 
     void setZones(const std::vector<uint8_t> &kbdZones) {
+        const std::lock_guard lock(m_zoneMutex);
         m_zoneAll = kbdZones;
         LOG_S(INFO) << "Keyboard zones updated to " << m_zoneAll.size()
                     << " zones";
@@ -30,6 +32,13 @@ class EffectController {
     void BackAndForth(uint32_t color);
     void DefaultBlue();
     void ScanZones();
+    bool hasController() const { return m_lightfx.isOpen(); }
+    // Lights one zone white and the others dark, saving nothing.
+    void ShowZone(uint8_t zone);
+    // Saved brightness for AWCC's zones, full for every other one.
+    void DimZones();
+    // Puts the saved lighting back after ShowZone().
+    void EndZoneTest();
     int getBrightness();
 
     // How a process without root reaches the keyboard: a request to awccd.
@@ -47,6 +56,8 @@ class EffectController {
     std::string m_brightnessFile = "/etc/awcc/brightness";
     static constexpr uint8_t m_actionColor = 0x00;
     static constexpr uint8_t m_actionMorph = 0x02;
+    // The hotkey thread (light key) reads the zones while awccd may set them.
+    std::mutex m_zoneMutex;
     // Keyboard zones fetched from database
     std::vector<uint8_t> m_zoneAll = {0x00, 0x01, 0x02, 0x03};
 };

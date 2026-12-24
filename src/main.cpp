@@ -114,6 +114,12 @@ static inline uint32_t parseHexColor(const std::string &hex) {
     return color;
 }
 
+// The zones the user's zone test found, else the device database's.
+static void applyZones(EffectController &effects, AcpiUtils &acpiUtils,
+                       const std::vector<std::uint8_t> &tested) {
+    effects.setZones(tested.empty() ? acpiUtils.getKeyboardZones() : tested);
+}
+
 static int handleCliCommands(std::span<char *> args, EffectController &effects,
                              Thermals &thermals, AcpiUtils &acpiUtils,
                              Daemon &daemon) {
@@ -379,7 +385,7 @@ int main(int argc, char *argv[]) {
         bool testMode = awcc::shouldRunTestMode(args);
         AcpiUtils acpiUtils(daemon, testMode);
 
-        effects.setZones(acpiUtils.getKeyboardZones());
+        awcc::applyZones(effects, acpiUtils, Settings::load().zones);
 
         LOG_S(INFO) << "Initializing Thermals Module";
         Thermals awccthermals(acpiUtils);
@@ -391,7 +397,7 @@ int main(int argc, char *argv[]) {
         // TODO: Add check for light mode in gui
         if (daemon.isDaemonRunning()) {
             LOG_S(INFO) << "Rendering UI";
-            RenderUi::Init(awccthermals, acpiUtils, effects);
+            RenderUi::Init(awccthermals, acpiUtils, effects, daemon);
             return 0;
         } else {
             LOG_S(ERROR) << "GUI Mode Requires daemon by default,run daemon by "
@@ -413,7 +419,7 @@ int main(int argc, char *argv[]) {
         bool testMode = awcc::shouldRunTestMode(args);
         AcpiUtils acpiUtils(daemon, true);
 
-        effects.setZones(acpiUtils.getKeyboardZones());
+        awcc::applyZones(effects, acpiUtils, Settings::load().zones);
 
         LOG_S(INFO) << "Initializing Thermals Module";
         Thermals awccthermals(acpiUtils);
@@ -426,6 +432,14 @@ int main(int argc, char *argv[]) {
         daemon.setRequestHandler([&](std::string_view request) {
             if (request.starts_with("curve "))
                 return curve.handleRequest(request.substr(6));
+            if (request == "zones" || request.starts_with("zones ")) {
+                auto zones = parseZones(request.substr(5));
+                if (!zones)
+                    return std::string("error");
+                settings.zones = std::move(*zones);
+                awcc::applyZones(effects, acpiUtils, settings.zones);
+                return std::string(settings.save() ? "ok" : "unsaved");
+            }
             if (request.starts_with("kbd ")) {
                 const std::string_view effect = request.substr(4);
                 std::string reply = effects.handleKeyboardRequest(effect);
@@ -485,7 +499,7 @@ int main(int argc, char *argv[]) {
         bool testMode = awcc::shouldRunTestMode(args);
         AcpiUtils acpiUtils(daemon, testMode);
 
-        effects.setZones(acpiUtils.getKeyboardZones());
+        awcc::applyZones(effects, acpiUtils, Settings::load().zones);
 
         LOG_S(INFO) << "Initializing Thermals Module";
         Thermals awccthermals(acpiUtils);
