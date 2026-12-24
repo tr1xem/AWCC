@@ -1,11 +1,16 @@
 #include "EffectController.h"
+#include "Keyboard.h"
+#include "Settings.h"
 #include <algorithm> // for std::min
+#include <format>
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <numeric>
 #include <random>
 #include <string>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <vector>
 using std::mt19937;
 
@@ -14,16 +19,43 @@ EffectController::~EffectController() {
     LOG_S(INFO) << "Effect Controller deinitialized";
 }
 
+void EffectController::m_keyboard(const std::string &request) {
+    if (!Keyboard::isPresent())
+        return;
+    if (geteuid() == 0) {
+        if (!Keyboard::apply(request, getBrightness()))
+            LOG_S(ERROR) << "Keyboard request failed: " << request;
+        return;
+    }
+    const std::string reply =
+        m_sendKeyboard ? m_sendKeyboard("kbd " + request) : "";
+    if (reply == "error") {
+        LOG_S(ERROR) << "awccd could not drive the keyboard; see its log.";
+    } else if (reply != "ok") {
+        LOG_S(ERROR) << "Keyboard lighting needs a running awccd or root.";
+    }
+}
+
+std::string EffectController::handleKeyboardRequest(std::string_view request) {
+    return Keyboard::apply(request, getBrightness()) ? "ok" : "error";
+}
+
 void EffectController::Brightness(uint8_t value) {
     value = std::min<int>(value, 100);
-    m_lightfx.deviceAcquire();
-    m_lightfx.SendSetDim(100 - value, m_zoneAll);
-    m_lightfx.deviceRelease();
+    {
+        const std::lock_guard lock(m_zoneMutex);
+        m_lightfx.deviceAcquire();
+        m_lightfx.SendSetDim(100 - value, m_zoneAll);
+        m_lightfx.deviceRelease();
+    }
     std::ofstream ofs(m_brightnessFile, std::ios::trunc);
     if (ofs.is_open()) {
         ofs << static_cast<int>(value);
+        ofs.close();
         chmod(m_brightnessFile.c_str(), 0666); // set permission
     }
+    // After the file: a keyboard effect applied meanwhile reads the new value.
+    m_keyboard(std::format("brightness {}", value));
     LOG_S(INFO) << "Device Brightness set to: " << static_cast<int>(value)
                 << "%";
 }
@@ -49,6 +81,7 @@ int EffectController::getBrightness() {
 }
 
 void EffectController::StaticColor(uint32_t color) {
+    m_keyboard(std::format("static {:06x}", color & 0xffffff));
     m_lightfx.deviceAcquire();
     m_lightfx.SendAnimationRemove(0x0061);
     m_lightfx.SendAnimationConfigStart(0x0061);
@@ -63,6 +96,7 @@ void EffectController::StaticColor(uint32_t color) {
 }
 
 void EffectController::Breathe(uint32_t color) {
+    m_keyboard(std::format("breathe {:06x}", color & 0xffffff));
     m_lightfx.deviceAcquire();
     m_lightfx.SendAnimationRemove(0x0061);
     m_lightfx.SendAnimationConfigStart(0x0061);
@@ -80,6 +114,9 @@ void EffectController::Breathe(uint32_t color) {
 }
 
 void EffectController::Spectrum(uint16_t duration) {
+    if (Keyboard::isPresent())
+        LOG_S(WARNING) << "The keyboard has no spectrum effect; it is left as "
+                          "it was.";
     m_lightfx.deviceAcquire();
     m_lightfx.SendAnimationRemove(0x0061);
     m_lightfx.SendAnimationConfigStart(0x0061);
@@ -100,6 +137,7 @@ void EffectController::Spectrum(uint16_t duration) {
 }
 
 void EffectController::Wave(uint32_t color) {
+    m_keyboard(std::format("wave {:06x}", color & 0xffffff));
     m_lightfx.deviceAcquire();
     m_lightfx.SendAnimationRemove(0x0061);
     m_lightfx.SendAnimationConfigStart(0x0061);
@@ -120,6 +158,7 @@ void EffectController::Wave(uint32_t color) {
 }
 
 void EffectController::Rainbow(uint16_t duration) {
+    m_keyboard("rainbow 0");
     m_lightfx.deviceAcquire();
     m_lightfx.SendAnimationRemove(0x0061);
     m_lightfx.SendAnimationConfigStart(0x0061);
@@ -151,6 +190,9 @@ void EffectController::Rainbow(uint16_t duration) {
 }
 
 void EffectController::BackAndForth(uint32_t color) {
+    // A single zone falls back to StaticColor, which handles the keyboard.
+    if (m_zoneAll.size() != 1)
+        m_keyboard(std::format("bkf {:06x}", color & 0xffffff));
     m_lightfx.deviceAcquire();
     m_lightfx.SendAnimationRemove(0x0061);
     m_lightfx.SendAnimationConfigStart(0x0061);
@@ -183,6 +225,7 @@ void EffectController::BackAndForth(uint32_t color) {
 }
 
 void EffectController::DefaultBlue() {
+    m_keyboard("static 00ffff");
     m_lightfx.deviceAcquire();
     m_lightfx.SendAnimationRemove(0x0061);
     m_lightfx.SendAnimationConfigStart(0x0061);
@@ -193,6 +236,48 @@ void EffectController::DefaultBlue() {
     }
     m_lightfx.SendAnimationConfigSave(0x0061);
     m_lightfx.SendAnimationSetDefault(0x0061);
+    m_lightfx.deviceRelease();
+}
+
+namespace {
+std::vector<uint8_t> testableZones() {
+    std::vector<uint8_t> zones(ZONE_LIMIT);
+    std::iota(zones.begin(), zones.end(), 0);
+    return zones;
+}
+} // namespace
+
+void EffectController::ShowZone(uint8_t zone) {
+    std::vector<uint8_t> others = testableZones();
+    const std::vector<uint8_t> shown = {zone};
+    m_lightfx.deviceAcquire();
+    m_lightfx.SendSetDim(0, others);
+    std::erase(others, zone);
+    m_lightfx.SendAnimationConfigStart(0);
+    m_lightfx.SendZoneSelect(1, others);
+    m_lightfx.SendAddAction(m_actionColor, 1, 2, 0);
+    m_lightfx.SendZoneSelect(1, shown);
+    m_lightfx.SendAddAction(m_actionColor, 1, 2, 0xffffff);
+    m_lightfx.SendAnimationConfigPlay(0);
+    m_lightfx.deviceRelease();
+}
+
+void EffectController::DimZones() {
+    // AWCC only dims its own zones, so the others get full brightness back.
+    std::vector<uint8_t> others = testableZones();
+    std::erase_if(others, [this](uint8_t zone) {
+        return std::ranges::contains(m_zoneAll, zone);
+    });
+    m_lightfx.deviceAcquire();
+    m_lightfx.SendSetDim(0, others);
+    m_lightfx.SendSetDim(100 - getBrightness(), m_zoneAll);
+    m_lightfx.deviceRelease();
+}
+
+void EffectController::EndZoneTest() {
+    DimZones();
+    m_lightfx.deviceAcquire();
+    m_lightfx.SendAnimationPlay(0x0061);
     m_lightfx.deviceRelease();
 }
 
