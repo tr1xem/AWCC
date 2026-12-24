@@ -347,6 +347,10 @@ int main(int argc, char *argv[]) {
         AcpiUtils acpiUtils(daemon, true);
 
         effects.setZones(acpiUtils.getKeyboardZones());
+        // Creates the brightness file, or tightens an old one, before clients
+        // need it.
+        if (geteuid() == 0)
+            effects.getBrightness();
 
         LOG_S(INFO) << "Initializing Thermals Module";
         Thermals awccthermals(acpiUtils);

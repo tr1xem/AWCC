@@ -24,8 +24,6 @@
 namespace {
 Daemon *s_instance = nullptr;
 
-constexpr uid_t EXPECTED_UID = 1000;
-
 void daemon_signal_handler(int /*unused*/) {
     if (s_instance != nullptr)
         s_instance->stop();
