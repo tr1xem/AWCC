@@ -1,4 +1,5 @@
 #include "EffectController.h"
+#include "Daemon.h"
 #include <algorithm> // for std::min
 #include <fstream>
 #include <iostream>
@@ -6,12 +7,21 @@
 #include <random>
 #include <string>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <vector>
 using std::mt19937;
 
 EffectController::~EffectController() {
     m_lightfx.deviceClose();
     LOG_S(INFO) << "Effect Controller deinitialized";
+}
+
+void EffectController::m_restrictBrightnessFile() {
+    // Only root can hand the file over; for anyone but its owner both fail.
+    if (geteuid() == 0 &&
+        chown(m_brightnessFile.c_str(), EXPECTED_UID, EXPECTED_UID) != 0)
+        LOG_S(WARNING) << "Cannot change the owner of " << m_brightnessFile;
+    chmod(m_brightnessFile.c_str(), 0644);
 }
 
 void EffectController::Brightness(uint8_t value) {
@@ -22,7 +32,7 @@ void EffectController::Brightness(uint8_t value) {
     std::ofstream ofs(m_brightnessFile, std::ios::trunc);
     if (ofs.is_open()) {
         ofs << static_cast<int>(value);
-        chmod(m_brightnessFile.c_str(), 0666); // set permission
+        m_restrictBrightnessFile();
     }
     LOG_S(INFO) << "Device Brightness set to: " << static_cast<int>(value)
                 << "%";
@@ -41,10 +51,10 @@ int EffectController::getBrightness() {
         if (ofs.is_open()) {
             ofs << value;
             ofs.close();
-            // Set permissions to 0660 (rw-rw----)
-            chmod(m_brightnessFile.c_str(), 0666);
         }
     }
+    // Also tightens a file that an earlier version left writable by everyone.
+    m_restrictBrightnessFile();
     return value;
 }
 

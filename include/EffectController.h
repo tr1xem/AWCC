@@ -31,6 +31,8 @@ class EffectController {
     int getBrightness();
 
   private:
+    // Root and the user awccd serves write the brightness file, nobody else.
+    void m_restrictBrightnessFile();
     LightFX &m_lightfx;
     std::string m_brightnessFile = "/etc/awcc/brightness";
     static constexpr uint8_t m_actionColor = 0x00;

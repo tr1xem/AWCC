@@ -5,7 +5,11 @@
 #include <functional>
 #include <loguru.hpp>
 #include <string>
+#include <sys/types.h>
 #include <thread>
+
+// The user awccd serves.
+constexpr uid_t EXPECTED_UID = 1000;
 
 class Daemon {
   private:
